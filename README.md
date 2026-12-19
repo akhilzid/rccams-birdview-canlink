@@ -10,8 +10,8 @@ Two Android apps for a car fitted with an aftermarket Android stereo (Flyaudio/A
   under the car from what the cameras saw a moment before, parking guides that follow the steering, rear parking
   sensor distances, folding-mirror handling, a small rear or side picture over other apps, and recording.
 - **CAN Link** (`app/canlink`, package `com.rcc.canlink`): reads the car through the CAN adapter and can be the
-  stereo's home screen: charge and range, power and regen, pedal and brake, the four wheels' speeds, doors, climate,
-  trip, now playing, Android Auto inside the home screen, a notice for phone calls, and pop-ups for doors and climate
+  stereo's home screen: charge and range, power and regen, pedal and brake, the four wheels' speeds, doors, the car's
+  lamps and indicators on its picture, climate, trip, now playing, Android Auto inside the home screen, a notice for phone calls, and pop-ups for doors and climate
   over other apps.
 
 **This is not a safety device.** Look around you, use the mirrors, and do not rely on either app while driving.
@@ -131,8 +131,15 @@ Nothing below happens until its switch is turned on in the app, unless it says "
 - It uses the stereo's GPS for the car's speed and for day or night. The position is not stored.
 - It writes the car's clock through the adapter (the stock app sends a wrong afternoon hour on a 12-hour clock).
 - Folding mirrors are told from the picture. On the car it was built on, the mirrors' fold motors are also wired
-  to two of the stereo's inputs; that wiring is particular to that car.
-- Its log and recordings are on shared storage too, and its log has no size limit.
+  to two of the stereo's inputs; that wiring is particular to that car. It tells CAN Link whether the mirrors are
+  folded, and CAN Link warns when the car is driven above 15 km/h with them in. With the wires, the ground the two
+  mirror cameras show (and the 3D view or a side view) stands still without colour for the two seconds the mirrors
+  swing; front and rear views stay live.
+- Its tables (about 56 MB, made for one car's cameras) are kept apart from the program as a **data set**: a
+  package built with them copies them into the app's storage once; a package built without them (`-PleanPack`,
+  3 MB) uses the set that is there. A new set can be placed with `tools/pack_push.py` and is checked file by file
+  before it is used. See [docs/data-set.md](docs/data-set.md).
+- Its log and recordings are on shared storage too. The log is kept to about 2 MB, with the one before it beside it.
 
 **Before removing either app, turn its switches off** (*Home screen*, *Read the adapter directly*, the bird view's
 *Always on*), or the stereo's own parts stay switched off. If an app was removed with them on:

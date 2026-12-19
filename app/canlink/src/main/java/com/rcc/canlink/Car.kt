@@ -16,6 +16,9 @@ class Car {
     var brake: Boolean? = null             // 2D2 byte 2 bit 7 (confirmed, three presses)
     var brakePressure: Int? = null         // 244 bytes 4-5: 0 released, about 850 on a firm press (confirmed)
     var lights: Boolean? = null            // 2D2 byte 1 bit 0 (confirmed; the adapter's own "lights" flag is the same bit)
+    /** The mirrors are folded: not from the car's bus (it says nothing of them) but the bird view's word, kept here by LinkService; null: not known. */
+    @Volatile var mirrorsFolded: Boolean? = null
+    var leftLitAt = 0L; var rightLitAt = 0L      // when the left / right indicator's bit last came on (CarLamps.steadyMs)
     var indicators: Int? = null            // 2D2 byte 1: 0x10 right, 0x80 left, both = hazard (read from the adapter's program)
     var selector: Char? = null             // 286 byte 4: 8 R, 1 N, 2 D, 7 S (confirmed)
     var reverseEngaged: Boolean? = null    // 2D0 byte 1 bit 6: reverse really engaged, not only selected (confirmed)
@@ -221,6 +224,9 @@ class Car {
                 set("lights", lights, u(d, 1) and 0x01 != 0) { lights = it }
                 set("rearDemist", rearDemist, u(d, 1) and 0x02 != 0) { rearDemist = it }
                 set("indicators", indicators, u(d, 1) and 0x90) { indicators = it }
+                // (the bits follow each flash: when each side last came on, for the lamps on the car's picture, CarLamps)
+                if (u(d, 1) and 0x80 != 0) leftLitAt = CarLamps.steadyMs()
+                if (u(d, 1) and 0x10 != 0) rightLitAt = CarLamps.steadyMs()
                 set("brake", brake, u(d, 2) and 0x80 != 0) { brake = it }
                 set("locked", locked, u(d, 6) and 0x20 == 0) { locked = it }
             }

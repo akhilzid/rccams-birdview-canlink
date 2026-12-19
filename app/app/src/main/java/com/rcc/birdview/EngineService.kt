@@ -235,6 +235,28 @@ class EngineService : Service() {
         }
     }
 
+    /**
+     * The mirrors' state for CAN Link (its "Mirrors folded" warning when the car is driven off with them in; the owner,
+     * 19 Dec 2026), as a broadcast at every change and every 5 s. Told only while it is known for sure: the cameras'
+     * pictures are being drawn, the mirrors setting is on automatic (a fixed choice is what is drawn, not what they
+     * are), and a wire has spoken since the app started or the picture has said it clearly (BirdRenderer.foldSure).
+     * What the wires said before the app started is not passed on: the first try on the car (19 Dec 2026) told
+     * "folded" from a fold at parking, 3 s before the picture put it right.
+     */
+    private var mirrorsTold: Boolean? = null; private var mirrorsToldAt = 0L
+    private var mirrorFrames = -1L; private var mirrorFramesAt = 0L
+    private fun tellMirrors(now: Long) {
+        val r = Engine.renderer
+        if (r.frames != mirrorFrames) { mirrorFrames = r.frames; mirrorFramesAt = now }
+        val drawing = now - mirrorFramesAt < 2000
+        if (!drawing || Engine.pack?.hasFold != true || r.foldMode != 0 || !r.foldSure) { mirrorsTold = null; return }
+        val folded = r.folded
+        if (folded == mirrorsTold && now - mirrorsToldAt < 5000) return
+        mirrorsTold = folded; mirrorsToldAt = now
+        val wire = r.wires?.said ?: 0
+        try { sendBroadcast(Intent("com.rcc.birdview.MIRRORS").putExtra("folded", folded).putExtra("by", if (wire != 0 && (wire > 0) == folded) "wires" else "picture")) } catch (_: Exception) {}
+    }
+
     private fun decide() {
         if (!Engine.ready) return
         val s = Engine.signals
@@ -315,6 +337,7 @@ class EngineService : Service() {
             val st = s.vSteering
             sc.wheelDeg = if (st.isNaN()) 0f else Engine.pack?.let { p -> Math.toDegrees(Math.atan(p.wheelbase * p.curve(st))).toFloat() } ?: 0f
         }
+        tellMirrors(now)
         // a turned front tyre shows beside the car: its area is left out while the steering is turned that way
         Engine.pack?.let { p -> if (p.tyreOn > 0) { val sr = s.steeringRaw; Engine.renderer.tyre = if (sr.isNaN()) noTyre else if (sr < -p.tyreOn) tyreLeft else if (sr > p.tyreOn) tyreRight else noTyre } }
 

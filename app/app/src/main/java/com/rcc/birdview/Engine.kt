@@ -82,8 +82,20 @@ object Engine {
         home = Pack.home(app)
         L.file = File(home, "log.txt")
         L.i("---- Bird view ${app.packageManager.getPackageInfo(app.packageName, 0).versionName}: engine starting, files in $home, user id ${android.os.Process.myUid()}")
-        try { pack = Pack(app); L.i("tables: ${pack!!.source}, calibration ${pack!!.info.optString("calibration")}"); pack!!.info.optString("car_picture").let { if (it.isNotEmpty()) L.i("car picture: $it") } }
-        catch (e: Throwable) { L.e("tables could not be read", e) }
+        // The data (PackStore): a package that carries data makes it a set once; a set waiting in the staging folder is
+        // taken in (checked file by file; the set in use stays until the new one is whole); then the set in use is
+        // read, else the data built into the package.
+        val store = PackStore(File(app.filesDir, "pack"))
+        try {
+            if (app.assets.list("pack")?.contains(PackStore.LIST) == true)
+                store.seed(app.assets.open("pack/" + PackStore.LIST).use { String(it.readBytes()) }) { app.assets.open("pack/$it") }?.let { L.i("data: $it") }
+        } catch (e: Throwable) { L.e("data: the package's own data", e) }
+        try { store.takeIn(File(home, "pack_in"))?.let { L.i("data: $it") } } catch (e: Throwable) { L.e("data: taking in the staged set", e) }
+        val setDir = try { store.current { L.i("data: $it") } } catch (e: Throwable) { L.e("data: looking for the set in use", e); null }
+        try { pack = Pack(app, setDir); L.i("tables: ${pack!!.source}, calibration ${pack!!.info.optString("calibration")}"); pack!!.info.optString("car_picture").let { if (it.isNotEmpty()) L.i("car picture: $it") } }
+        catch (e: Throwable) { if (e.message == Pack.NO_DATA) L.i("tables: " + Pack.NO_DATA) else L.e("tables could not be read", e) }
+        // (for the tools that send a new set: the list of the one in use, so that only changed files are sent)
+        try { File(home, "pack_current.txt").writeText(setDir?.let { File(it, PackStore.LIST).readText() } ?: "built in\n") } catch (_: Throwable) {}
         prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
         // the steering's straight-ahead number, if the owner has set it on the car (settings, "Steering is straight now")
         if (prefs.contains("steer_centre")) pack?.let { it.steerCentre = prefs.getFloat("steer_centre", it.steerCentre.toFloat()).toDouble() }
@@ -100,6 +112,7 @@ object Engine {
         renderer.fill?.let { it.wheels = signals.odo; it.wheelsWanted = prefs.getBoolean("fill_wheels", true) }
         renderer.fillLit = prefs.getBoolean("fill_lit", true)
         renderer.foldMode = prefs.getInt("mirrors", 0)
+        renderer.freezeSwing = prefs.getBoolean("freeze_swing", true)
         renderer.wires = MirrorWires(prefs).also { it.start() }
         renderer.carOpacity = if (prefs.getBoolean("car_shown", true)) 1f else 0f
         renderer.carAuto = prefs.getBoolean("car_auto", true)

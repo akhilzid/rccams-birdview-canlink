@@ -28,6 +28,18 @@ object Alert {
     }
 
     /**
+     * The same for a narrow place (the strip beside Android Auto, one line of 280): up to two openings by name, more
+     * as a count, "4 doors open", "2 doors and boot open". With four doors open the full words were cut off at the
+     * strip's edge (the owner's screenshot, 19 Dec 2026); the car drawn under the line shows which ones.
+     */
+    fun short(doors: Int): String? {
+        val n = Integer.bitCount(doors and 0xF0); val boot = doors and 0x08 != 0
+        if (n == 0 && !boot) return null
+        if (n + (if (boot) 1 else 0) <= 2) return names(doors) + " open"
+        return "$n doors" + (if (boot) " and boot" else "") + " open"
+    }
+
+    /**
      * The owner's rule (17 Dec 2026): the alert shows only when the bird view is not on the screen; in front of the
      * bird view, which draws the open door itself, it is in the way.
      */

@@ -11,7 +11,7 @@ import java.nio.ByteOrder
  * A folder "pack" in the app's own files folder on the shared storage is used in place of the built-in one,
  * so a new calibration needs no new build.
  */
-class Pack(ctx: Context) {
+class Pack(ctx: Context, setDir: File? = null) {       // `setDir`: a data set's folder (PackStore); null: the data built into the package
     class ViewInfo(o: JSONObject) {
         val width = o.getInt("width")
         val height = o.getInt("height")
@@ -110,9 +110,10 @@ class Pack(ctx: Context) {
     val bendLeft: Double; val bendRight: Double; val endLeft: Double; val endRight: Double
 
     init {
-        val dir = File(home(ctx), "pack")
-        val own = File(dir, "pack.json").isFile
-        source = if (own) dir.path else "built in"
+        val dir = setDir ?: File("")
+        val own = setDir != null
+        if (!own && ctx.assets.list("pack").isNullOrEmpty()) throw java.io.FileNotFoundException(NO_DATA)
+        source = if (own) "data set ${dir.name}" else "built in"
         ownDir = if (own) dir else null
         fun bytes(name: String): ByteBuffer {
             val data = if (own) File(dir, name).readBytes() else ctx.assets.open("pack/$name").use { it.readBytes() }
@@ -262,6 +263,7 @@ class Pack(ctx: Context) {
     }
 
     companion object {
+        const val NO_DATA = "no data: this package was built without the tables, and no data set has been taken in (see docs/data-set.md)"
         /** Where the app keeps what is fetched from it: its own folder on the shared storage, else /sdcard/Birdview. */
         fun home(ctx: Context): File {
             val own = try { ctx.getExternalFilesDir(null) } catch (_: Throwable) { null }
@@ -279,7 +281,8 @@ class Pack(ctx: Context) {
 
     /** The front bumper's lip taken out of a bird view weight table (see PaintMask.trimFront), in place. */
     /**
-     * The bird view's car picture over the unseen box (see BirdRenderer.carFit), in mm: the box's middle (along, across)
+     * The unseen box round the car against the car itself (the ground memory's ring goes by it; until 0.45.1 the bird
+     * view's car picture was stretched over it, see BirdRenderer.carFit), in mm: the box's middle (along, across)
      * and how much larger than the car it is (along, across); null without a box.
      */
     fun carFit(folded: Boolean): DoubleArray? {

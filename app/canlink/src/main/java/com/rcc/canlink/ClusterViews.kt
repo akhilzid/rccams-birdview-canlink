@@ -31,6 +31,7 @@ object Cluster {
     const val DRAWN_TOP_KW = 25f
     const val REGEN_TOP_KW = 12.5f
     const val KMH_PER_RPM = 0.108f
+    const val MIRRORS_WARN_KMH = 15f
     const val BATTERY_WH = 24000f                      // the Long Range pack (the owner, 18 Dec 2026)
 
     fun kw(c: Car) = (c.drawnRaw ?: 0) * KW_DRAWN - (c.regenRaw ?: 0) * KW_REGEN
@@ -38,12 +39,15 @@ object Cluster {
     fun bold() = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
 
     /** What is wrong now, most urgent first (shown as badges over the car). */
-    fun warnings(c: Car): List<String> {
+    /** `short`: for a narrow place, many open doors as a count (Alert.short). */
+    fun warnings(c: Car, short: Boolean = false): List<String> {
         val out = ArrayList<String>()
         val moving = kmh(c) >= 3f
         val doors = c.doors ?: 0
-        if (doors != 0) out.add((Alert.names(doors)?.let { "$it open" } ?: "Door open"))
+        if (doors != 0) out.add((if (short) Alert.short(doors) else Alert.names(doors)?.let { "$it open" }) ?: "Door open")
         if (moving && c.handbrake == true) out.add("Handbrake on")
+        // driven off with the mirrors in (out of a tight place they are folded on purpose: only from 15 km/h)
+        if (c.mirrorsFolded == true && kmh(c) >= MIRRORS_WARN_KMH) out.add("Mirrors folded")
         if (c.driverBelt == false && c.ready == true) out.add("Belt not fastened")
         if (c.passengerUnbelted == true && moving) out.add("Passenger belt")
         c.volts12?.let { if (it in 1f..11.8f) out.add("12 V low: %.1f V".format(it)) }
@@ -212,6 +216,7 @@ class CarClusterView(ctx: Context, private val u: Float, private val header: Boo
                      private val warning: Boolean = true,       // `warning` off: where the warning stands in words beside it
                      private val zoom: Float = 1f) : View(ctx) {       // over 1: the picture larger than its room (its own empty rim, kept for open doors, goes over the edge)
     var car: Car? = null
+    private var flashFrom = 0L                       // when the indicators came on (CarLamps.steadyMs), 0 while off
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
@@ -243,8 +248,19 @@ class CarClusterView(ctx: Context, private val u: Float, private val header: Boo
         val left = (w - cw) / 2
         top += (h - top - 16f * u - ch) / 2
         if (bmp != null) {
-            CarPicture.glows(cv, doors, bmp.width, bmp.height, left, top, ch / bmp.height)
+            val s = ch / bmp.height
+            val lamps = CarLamps.of(c)
+            // the indicators flash by this screen's clock, from the moment one comes on; the picture is drawn again at
+            // each change of the flash (the home itself looks only four times a second)
+            val now = CarLamps.steadyMs()
+            if (!lamps.indicating) flashFrom = 0L else if (flashFrom == 0L) flashFrom = now
+            val phase = if (flashFrom == 0L) 0L else (now - flashFrom) % CarLamps.FLASH_MS
+            val flashOn = lamps.indicating && phase < CarLamps.FLASH_MS / 2
+            if (lamps.indicating) postInvalidateDelayed(CarLamps.FLASH_MS / 2 - phase % (CarLamps.FLASH_MS / 2) + 1)
+            CarLampsDraw.under(cv, lamps, left, top, s, if (header) 84f * u else 0f)
+            CarPicture.glows(cv, doors, bmp.width, bmp.height, left, top, s)
             cv.drawBitmap(bmp, null, RectF(left, top, left + cw, top + ch), bmpPaint)
+            CarLampsDraw.over(cv, lamps, flashOn, doors, left, top, s)
         }
         // the wheels' speeds at the wheels (front at about a third of the picture, rear at about four fifths)
         c.wheels?.let { ws ->

@@ -14,6 +14,8 @@ import android.view.View
  * It is drawn again only when something it shows has changed: drawing it on every screen refresh kept the
  * app's main thread busy and the camera picture fell to 4 a second (measured on the stereo, 15 Dec 2026).
  */
+private const val FOLDED_HALF_MM = 862.0      // half the car's width with its mirrors folded (the folded car picture)
+
 class OverlayView(ctx: Context, private val pack: Pack?, private val signals: CarSignals, private val mini: Boolean = false) : View(ctx) {
     // mini: over the small floating window, which shows one camera's view alone: only the right part's drawing, stretched to fit
     @Volatile var direction = -1               // -1 rear view and reversing lines, +1 front
@@ -308,13 +310,13 @@ class OverlayView(ctx: Context, private val pack: Pack?, private val signals: Ca
                 if (two && !guidesOff) for (n in arrayOf("left", "right")) if (open.none { it.name == "front_$n" }) sideLinesOf(p, n)?.let { drawLines(c, it, p::topPixel, 0f) }
                 if (seeThrough && p.carOutline.size >= 6) {
                     doorPath.rewind()
-                    // with the car's picture shown it is drawn over the unseen box, larger than the car (BirdRenderer.carFit):
-                    // the outline goes with it; with the picture gone (the ground under the car shown) at the true size
-                    val fit = if (Engine.ready) p.carFit(Engine.renderer.folded) else null
-                    val k = if (Engine.ready) Engine.renderer.carShownNow.toDouble() else 1.0
+                    // The outline is the car's with its mirrors out (974 mm to each side at the mirrors, the body 840). With
+                    // the mirrors folded it kept those two bumps round a picture of the car with its mirrors in: "I can see
+                    // folded and unfolded image of the car in bird view together" (the owner, 19 Dec 2026). Folded, it is
+                    // held to the folded mirrors' reach (the car's picture is 1725 mm across with them in).
+                    val most = if (Engine.ready && Engine.renderer.folded) FOLDED_HALF_MM else Double.MAX_VALUE
                     for (k2 in 0 until p.carOutline.size / 2) {
-                        var ox = p.carOutline[k2 * 2]; var oz = p.carOutline[k2 * 2 + 1]
-                        if (fit != null && k > 0.0) { ox += (fit[0] + ox * fit[2] - ox) * k; oz += (fit[1] + oz * fit[3] - oz) * k }
+                        val ox = p.carOutline[k2 * 2]; val oz = p.carOutline[k2 * 2 + 1].coerceIn(-most, most)
                         val q = p.topPixel(ox, oz) ?: continue
                         if (doorPath.isEmpty) doorPath.moveTo(q[0], q[1]) else doorPath.lineTo(q[0], q[1])
                     }

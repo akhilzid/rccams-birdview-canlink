@@ -58,4 +58,16 @@ class AlertTest {
         assertEquals(21169, car.odometerKm)
         assertFalse("a recording cannot be written to", port.write(FrameReader.sniffer(1)))
     }
+
+    @Test fun inANarrowPlace_manyOpenDoorsAreACount() {
+        assertEquals(null, Alert.short(0))
+        assertEquals("Front right open", Alert.short(0x40))
+        assertEquals("Front right and rear right open", Alert.short(0x50))
+        assertEquals("Rear left and boot open", Alert.short(0x28))
+        assertEquals("3 doors open", Alert.short(0xD0))
+        assertEquals("4 doors open", Alert.short(0xF0))
+        assertEquals("2 doors and boot open", Alert.short(0x58))
+        assertEquals("4 doors and boot open", Alert.short(0xF8))
+        assertEquals("Boot open", Alert.short(0x08))
+    }
 }

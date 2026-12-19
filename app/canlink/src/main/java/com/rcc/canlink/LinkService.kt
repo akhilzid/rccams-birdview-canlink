@@ -64,6 +64,8 @@ class LinkService : Service() {
          */
         @Volatile var aaSessionRatio = 1f
         /** A call is on for which Android Auto's full screen was refused: the home shows Android Auto for it. */
+        const val MIRRORS = "com.rcc.birdview.MIRRORS"
+        const val MIRRORS_STALE_MS = 20_000L
         @Volatile var callView = false
         /** Night, for the home's night look: the car's lamps on, or the sun down (Night.kt). */
         @Volatile var night = false
@@ -147,6 +149,7 @@ class LinkService : Service() {
         // car goes only to such receivers: an ordinary app on the stereo can neither pretend a call nor read the car.
         guard = if (android.os.Process.myUid() == android.os.Process.SYSTEM_UID) "android.permission.WRITE_SECURE_SETTINGS" else null
         registerReceiver(birdView, IntentFilter("com.rcc.birdview.SHOWING"), guard, null)
+        registerReceiver(mirrors, IntentFilter(MIRRORS), guard, null)
         registerReceiver(callChanged, IntentFilter(CALL_CHANGED), guard, null)
         aaSessionRatio = prefs(this).getFloat("aa_session_ratio", 1f)
         // For trying things: `am broadcast -a com.rcc.canlink.PRETEND --es can 3b2:8000000000000000` makes the app
@@ -188,6 +191,7 @@ class LinkService : Service() {
         try { unregisterReceiver(minute) } catch (_: Exception) {}
         try { unregisterReceiver(pretend) } catch (_: Exception) {}
         try { unregisterReceiver(birdView) } catch (_: Exception) {}
+        try { unregisterReceiver(mirrors) } catch (_: Exception) {}
         try { unregisterReceiver(callChanged) } catch (_: Exception) {}
         if (ScreenGate.registered) L.i(ScreenGate.unregister())
         callView = false; showOrHideCall()
@@ -457,6 +461,7 @@ class LinkService : Service() {
             if (carDirty) { carDirty = false; tell() }
             if (++ticks % 4 == 0) {
                 trip.feed(car, now)
+                if (car.mirrorsFolded != null && now - mirrorsAt > MIRRORS_STALE_MS) { car.mirrorsFolded = null; L.i("mirrors: no word from the bird view for 20 s: not known") }
                 val lit = car.lights == true || car.headlamps == true || ((car.ownFlags ?: 0) and 2) != 0
                 val told = nightWatch.isNight(lit, now, System.currentTimeMillis())
                 val n = nightPretended ?: told
@@ -531,6 +536,10 @@ class LinkService : Service() {
                 }
                 // `--ez aanight true`: the report to the phone tried once, whatever the setting and without a phone
                 if (i.hasExtra("aanight")) { L.i("pretended report of night to the phone"); aaNightSaid = null; tellAaNight(); return }
+                // `--es mirrors folded` (or out): as if the bird view had said so, for ten minutes
+                i.getStringExtra("mirrors")?.let { car.mirrorsFolded = it == "folded"; mirrorsAt = SystemClock.elapsedRealtime() + 600_000; L.i("pretended mirrors: $it"); return }
+                // `--es lamps left,head,brake` (left right hazard park head drl brake reverse; `off`: as the car says): the lamps on the car's picture
+                i.getStringExtra("lamps")?.let { CarLamps.pretended = CarLamps.parse(it); L.i("pretended lamps: $it"); return }
                 // `--es night on` (or off; anything else: by the lamps and the sun again): the home's night look, for trying it
                 i.getStringExtra("night")?.let { nightPretended = when (it) { "on" -> true; "off" -> false; else -> null }; L.i("pretended night: $it"); return }
                 val own = i.getStringExtra("own")           // a whole message as the adapter would send it, in hex
@@ -548,6 +557,16 @@ class LinkService : Service() {
 
     /** The bird view says every 2 s that its screen is showing (and once when it leaves); believed for 5 s. */
     @Volatile private var birdViewAt = 0L
+    // The mirrors folded or out, as the bird view tells it every 5 s (it knows by the fold motors' wires or by its
+    // cameras; the car's bus says nothing of the mirrors). Not heard for 20 s: not known, and no warning.
+    private var mirrorsAt = 0L
+    private val mirrors = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            val f = i.getBooleanExtra("folded", false)
+            mirrorsAt = SystemClock.elapsedRealtime()
+            if (car.mirrorsFolded != f) { car.mirrorsFolded = f; L.i("mirrors: " + (if (f) "folded" else "out") + " (the bird view's word, by the ${i.getStringExtra("by") ?: "?"})") }
+        }
+    }
     private val birdView = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             birdViewAt = if (i.getBooleanExtra("on", true)) SystemClock.elapsedRealtime() else 0L

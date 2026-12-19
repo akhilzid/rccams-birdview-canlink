@@ -278,7 +278,9 @@ class HomeActivity : Activity() {
         dashCar = CarClusterView(this, u).also { cars.add(it); put(clusterBox, birdOnTap(it), 400, 64, 470, 500 + more) }
         // the three cards on the right take the whole height between the top bar and the screen's edge (the owner, 19 Dec
         // 2026: with the bottom bar hidden the dashboard had an empty band below them), each a third of what was gained
-        val third = more / 3
+        // (22 more than the bar's height: the cards ended 48 above the screen's edge on the stereo, twice the margin at
+        // the sides, the owner's screenshot of 19 Dec 2026)
+        val third = (more + 22) / 3
         val tripCard = card(); put(clusterBox, tripCard, 890, 64, 366, 164 + third)
         put(tripCard, txt(13f, Cluster.FAINT).apply { text = "TRIP TODAY"; letterSpacing = 0.12f }, 18, 16, -2, -2)
         tripKm = txt(30f, Color.WHITE, true); put(tripCard, tripKm, 18, 46, -2, -2); put(tripCard, txt(13f, Cluster.DIM).apply { text = "km" }, 18, 86, -2, -2)
@@ -445,8 +447,9 @@ class HomeActivity : Activity() {
                     cornerRadius = 14f * u
                     setColor(when (g) { 'D' -> 0xFF1F5E86.toInt(); 'S' -> 0xFF8A5A12.toInt(); 'R' -> 0xFF9A2F2A.toInt(); else -> Cluster.TRACK })
                 }
-                val w = Cluster.warnings(c).firstOrNull()
-                for (t in warns) t.text = w?.let { "⚠ $it" } ?: ""
+                // (the strip's own line is narrow: its words in their short form)
+                val ws = Cluster.warnings(c, short = true).firstOrNull()
+                for (t in warns) t.text = ws?.let { "⚠ $it" } ?: ""
                 val cl = c.climate
                 val climLine = if (cl == null) "Climate –" else if (!cl.on) "Climate off" else "${cl.temperature.removeSuffix(" °C")}°  ·  ${if (cl.auto) "Auto" else "Fan ${cl.fan}"}${if (cl.ac) " · AC" else ""}"
                 for (t in climates) t.text = climLine
