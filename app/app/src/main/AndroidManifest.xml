@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    android:sharedUserId="android.uid.system">
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.CHANGE_COMPONENT_ENABLED_STATE" />
+    <uses-permission android:name="android.permission.REORDER_TASKS" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:glEsVersion="0x00030000" android:required="true" />
+    <application
+        android:label="@string/app_name"
+        android:largeHeap="true"
+        android:allowBackup="false"
+        android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+        <!-- Not in the list of recent apps, as the stock 360 app is not: on this stereo clearing that list stops the
+             whole app (cameras, recording and all), which happened on 16 Dec 2026 and cost 25 minutes of recording. -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:screenOrientation="landscape"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation|uiMode"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:screenOrientation="landscape"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation|uiMode" />
+        <!-- In a process of its own: gives the cameras back to the stock app when asked, and when the app dies. -->
+        <service android:name=".GuardService" android:process=":guard" android:exported="false" />
+        <!-- Keeps the engine (cameras, drawing, recording, ground memory) and the floating window; main process. -->
+        <!-- The two services below: started by this app, by CAN Link (the same system user) and from adb; closed to ordinary apps. -->
+        <service android:name=".EngineService" android:exported="true" android:permission="android.permission.WRITE_SECURE_SETTINGS" />
+        <!-- Watches for reverse gear and opens the screen (same process as the guard). Started at boot and when the app is opened. -->
+        <service android:name=".ReverseService" android:process=":guard" android:exported="true" android:permission="android.permission.WRITE_SECURE_SETTINGS" />
+        <!-- When the stereo starts or wakes: never leave the stock app switched off behind us. -->
+        <receiver android:name=".WakeReceiver" android:process=":guard" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="autochips.intent.action.QB_POWERON" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

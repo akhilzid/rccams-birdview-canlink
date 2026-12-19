@@ -1,0 +1,9 @@
+# what a build makes, and what is this machine's own (paths, keys)
+build/
+.gradle/
+.kotlin/
+local.properties
+app/keys/
+*.apk
+__pycache__/
+*.pyc
