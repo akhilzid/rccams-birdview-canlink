@@ -155,6 +155,7 @@ class LinkService : Service() {
         registerReceiver(pretend, IntentFilter("com.rcc.canlink.PRETEND"), if (system) "android.permission.WRITE_SECURE_SETTINGS" else null, null)
         ui.post(tick)
         apply()
+        watchAaShape()
         try {
             (getSystemService(LOCATION_SERVICE) as android.location.LocationManager)
                 .requestLocationUpdates(android.location.LocationManager.PASSIVE_PROVIDER, 60_000L, 0f, places, mainLooper)
@@ -183,6 +184,7 @@ class LinkService : Service() {
 
     override fun onDestroy() {
         instance = null
+        shapeWatched = false
         try { unregisterReceiver(minute) } catch (_: Exception) {}
         try { unregisterReceiver(pretend) } catch (_: Exception) {}
         try { unregisterReceiver(birdView) } catch (_: Exception) {}
@@ -805,6 +807,31 @@ class LinkService : Service() {
         catch (t: Throwable) { val s = "not started: ${t.javaClass.simpleName} ${t.message ?: ""}"; if (s != aaNightSaid) { aaNightSaid = s; L.i("android auto night: $s") } }
     }
     private var aaShapeSaid: String? = null
+    /**
+     * The shape is looked at three times a second from the app's start on, and put right at once. The stock Android Auto
+     * app writes "1" when its service starts, which at the stereo's wake is some seconds after this app's start, and
+     * the phone connects soon after: with a look only every 10 s the phone was at times told the plain shape first
+     * (the owner, 19 Dec 2026: "showing wrong resolution at startup"; the log: shape written 17 s after the start,
+     * the phone already connected). Reading the property costs next to nothing; all else only when it is not as wanted.
+     */
+    @Volatile private var shapeWatched = false
+    private fun watchAaShape() {
+        if (android.os.Process.myUid() != android.os.Process.SYSTEM_UID || shapeWatched) return
+        shapeWatched = true
+        Thread({
+            try { keepAaShape() } catch (e: Throwable) { L.e("picture shape", e) }
+            var round = 0
+            var want = AaShape.PLAIN
+            while (shapeWatched) {
+                try {
+                    // (what is wanted changes only with a setting: asked every 3 s, it is a call to the system)
+                    if (round++ % 10 == 0) { val p = prefs(this); want = AaShape.wanted(p.getBoolean("aa_home", true) && HomeActivity.isOn(this), p.getBoolean("home_no_bar", true)) }
+                    if (AaShape.read() != want) keepAaShape()
+                } catch (_: Throwable) {}
+                try { Thread.sleep(300) } catch (_: InterruptedException) { break }
+            }
+        }, "aa-shape").start()
+    }
     /** At once (the home saw a phone connect): not to wait for the next 10 s round. */
     fun shapeNow() { Thread { try { keepAaShape() } catch (e: Throwable) { L.e("picture shape", e) } }.start() }
     @Synchronized private fun keepAaShape() {
