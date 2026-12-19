@@ -423,6 +423,7 @@ class LinkService : Service() {
         "climate" -> car.climate?.text() ?: ""
         "rangeKm" -> "${car.rangeKm} km"
         "drlOn" -> onOff(car.drlOn); "headlamps" -> onOff(car.headlamps); "rearDemist" -> onOff(car.rearDemist)
+        "lampsByAuto" -> onOff(car.lampsByAuto); "highBeamAsked" -> onOff(car.highBeamAsked); "highBeamLit" -> onOff(car.highBeamLit)
         "driveEngaged" -> onOff(car.driveEngaged); "acRunning" -> onOff(car.acRunning)
         "chargeRaw" -> "${car.chargeRaw} (about %.0f %%)".format(car.chargePercent ?: 0f)
         else -> ""

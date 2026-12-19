@@ -17,7 +17,9 @@ recordings, and the unit may be rough.
 | Brake pressure | 244 bytes 4-5 | 0 released, about 850 on a firm press, 1008 with the pedal pushed as hard as it goes (steps of 16; 1008 is also the most the field holds) | confirmed |
 | Park / position lamps | 2D2 byte 1 bit 0 | 1 on | confirmed |
 | Indicators | 2D2 byte 1 | 0x10 right, 0x80 left, both = hazard | candidate (taken from the adapter's own program, not tried on purpose) |
-| Headlamps | 2D0 byte 3 bit 7 (the same in 2E2 byte 0 bit 7) | 1 on | candidate |
+| Low beam | 2E2 byte 0 bit 7 | 1 on (by the knob's AUTO position or by hand) | confirmed |
+| Lamps lit by AUTO | 2D0 byte 3 bit 7 | 1 while the knob's AUTO position has lit the lamps; bit 1 of the same byte is set with any of park, low beam or AUTO | confirmed |
+| High beam | 2D2 byte 5 bit 4 (the stalk: pushed, or pulled for a flash); 3B2 byte 4 bit 1 (the lamp, about 0.25 s later) | 1 on | confirmed |
 | Rear demister | 2D2 byte 1 bit 1 | 1 on | candidate |
 | Daytime running lamps lit | 3B2 byte 4 bit 4 | 1 lit | confirmed |
 | Doors | 3B2 bytes 0-1 | byte 0: 0x10 front left, 0x80 front right; byte 1: 0x08 rear left, 0x01 rear right, 0x80 boot; 1 = open | confirmed |
@@ -95,5 +97,5 @@ reported by the Hiworld adapter itself in its own message type 31; see `Car.kt` 
 
 ## Not found
 
-No tyre pressures (the car has no TPMS). Power windows, wipers, horn, high beam and the cabin lamp were not found in
+No tyre pressures (the car has no TPMS). Power windows, wipers, horn and the cabin lamp were not found in
 the recordings so far.

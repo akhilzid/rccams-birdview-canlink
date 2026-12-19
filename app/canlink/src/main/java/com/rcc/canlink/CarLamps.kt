@@ -16,7 +16,7 @@ import android.graphics.Shader
  * indicating for a while after its bit was last seen to come on. The flashing itself is drawn by the screen's own clock.
  */
 data class CarLamps(val left: Boolean = false, val right: Boolean = false, val park: Boolean = false, val head: Boolean = false,
-                    val drl: Boolean = false, val brake: Boolean = false, val reverse: Boolean = false) {
+                    val drl: Boolean = false, val brake: Boolean = false, val reverse: Boolean = false, val high: Boolean = false) {
     val indicating get() = left || right
 
     companion object {
@@ -35,6 +35,7 @@ data class CarLamps(val left: Boolean = false, val right: Boolean = false, val p
                 right = own and 5 != 0 || raw and 0x10 != 0 || (c.rightLitAt != 0L && nowMs - c.rightLitAt < HOLD_MS),
                 park = c.lights == true || flags and 2 != 0,
                 head = c.headlamps == true,
+                high = c.highBeam,
                 drl = c.drlOn == true,
                 brake = c.brake == true,
                 reverse = c.reverseEngaged == true || flags and 4 != 0)
@@ -43,7 +44,7 @@ data class CarLamps(val left: Boolean = false, val right: Boolean = false, val p
         fun parse(words: String): CarLamps? {
             val w = words.split(',').map { it.trim() }
             if ("off" in w || words.isBlank()) return null
-            return CarLamps("left" in w || "hazard" in w, "right" in w || "hazard" in w, "park" in w || "head" in w, "head" in w, "drl" in w, "brake" in w, "reverse" in w)
+            return CarLamps("left" in w || "hazard" in w, "right" in w || "hazard" in w, "park" in w || "head" in w, "head" in w, "drl" in w, "brake" in w, "reverse" in w, "high" in w)
         }
     }
 }
@@ -81,17 +82,19 @@ object CarLampsDraw {
      * latest (the view's own edge, or its heading), fading out before it and not cut off.
      */
     @Synchronized fun under(cv: Canvas, l: CarLamps, left: Float, top: Float, s: Float, minY: Float = -1e6f) {
-        if (!l.head) return
+        if (!l.head && !l.high) return
+        // the high beam (also a flash with the lamps off): a longer, stronger and cooler beam
+        val reach = if (l.high) 175f else 118f; val tint = if (l.high) WHITE else WARM; val strong = if (l.high) 0xC8 else 0x8C
         for (side in intArrayOf(-1, 1)) {
             val x = left + (MID + side * HEAD_X) * s; val y = top + HEAD_Y * s
-            val far = maxOf(y - 118f * s, minY)
+            val far = maxOf(y - reach * s, minY)
             if (far >= y - 6f * s) continue
-            val k = (y - far) / (118f * s)                  // the share of the whole beam there is room for
+            val k = (y - far) / (reach * s)                 // the share of the whole beam there is room for
             val path = Path().apply {
                 moveTo(x - 12f * s, y); lineTo(x + (side * 14f - 28f) * s * k - 12f * s, far); lineTo(x + (side * 14f + 28f) * s * k + 12f * s, far); lineTo(x + 12f * s, y); close()
             }
             paint.style = Paint.Style.FILL
-            paint.shader = LinearGradient(x, y, x, far, intArrayOf(0x8C000000.toInt() or WARM, 0x30000000 or WARM, WARM), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
+            paint.shader = LinearGradient(x, y, x, far, intArrayOf((strong shl 24) or tint, 0x30000000 or tint, tint), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
             cv.drawPath(path, paint)
             paint.shader = null
         }
@@ -105,7 +108,7 @@ object CarLampsDraw {
         fun at(dx: Float, y: Float, side: Int, r: Float, rgb: Int, strength: Float) = spot(cv, left + (MID + side * dx) * s, top + y * s, r * s, rgb, strength)
         for (side in intArrayOf(-1, 1)) {
             if (l.drl) at(DRL_X, DRL_Y, side, 17f, WHITE, 0.95f)
-            if (l.head) at(HEAD_X, HEAD_Y, side, 26f, WARM, 1f) else if (l.park) at(HEAD_X, HEAD_Y, side, 15f, WARM, 0.8f)
+            if (l.high) at(HEAD_X, HEAD_Y, side, 32f, WHITE, 1f) else if (l.head) at(HEAD_X, HEAD_Y, side, 26f, WARM, 1f) else if (l.park) at(HEAD_X, HEAD_Y, side, 15f, WARM, 0.8f)
             if (l.brake) at(TAIL_X, TAIL_Y, side, 34f, RED, 1f) else if (l.park) at(TAIL_X, TAIL_Y, side, 19f, RED, 0.8f)
             if (l.reverse) at(REVERSE_X, REVERSE_Y, side, 22f, WHITE, 0.95f)
             val indicating = if (side < 0) l.left else l.right

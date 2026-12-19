@@ -285,7 +285,7 @@ class MainActivity : Activity() {
         tile("Trip", "%.1f km".format(s.trip.km), s.trip.whPerKm?.let { "%.0f Wh/km".format(it) } ?: "")
         val doors = c.doors ?: 0
         tile("Doors", if (doors == 0) "shut" else "open", if (doors != 0) (Alert.names(doors) ?: "") else c.locked?.let { if (it) "locked" else "unlocked" } ?: "", if (doors != 0) Cluster.AMBER else Color.WHITE)
-        tile("Lamps", when { c.headlamps == true -> "head"; c.lights == true -> "park"; c.drlOn == true -> "DRL"; else -> "off" }, if (c.rearDemist == true) "rear demister on" else "")
+        tile("Lamps", when { c.highBeam -> "high beam"; c.headlamps == true -> if (c.lampsByAuto == true) "head (auto)" else "head"; c.lights == true -> "park"; c.drlOn == true -> "DRL"; else -> "off" }, if (c.rearDemist == true) "rear demister on" else "")
         val belt = when { c.driverBelt == false -> "driver"; c.passengerUnbelted == true -> "passenger"; else -> "ok" }
         tile("Belts", belt, if (belt == "ok") "fastened" else "not fastened", if (belt == "ok") Color.WHITE else Cluster.AMBER)
         val cl = c.climate
@@ -299,7 +299,7 @@ class MainActivity : Activity() {
         line("doors", c.doors?.let { Alert.text(it) ?: "all shut" }); line("locked", yes(c.locked))
         line("selector", c.selector); line("reverse engaged", yes(c.reverseEngaged)); line("drive engaged", yes(c.driveEngaged))
         line("handbrake", yes(c.handbrake)); line("brake pedal", yes(c.brake)); line("brake pressure", c.brakePressure)
-        line("lights (park)", yes(c.lights)); line("headlamps", yes(c.headlamps)); line("daytime lamps", yes(c.drlOn))
+        line("lights (park)", yes(c.lights)); line("headlamps", yes(c.headlamps)); line("lit by AUTO", yes(c.lampsByAuto)); line("high beam", yes(c.highBeam)); line("daytime lamps", yes(c.drlOn))
         line("indicators", c.indicators?.let { when (it) { 0x10 -> "right"; 0x80 -> "left"; 0x90 -> "hazard"; else -> "off" } })
         line("driver's belt", c.driverBelt?.let { if (it) "fastened" else "NOT fastened" }); line("passenger", c.passengerUnbelted?.let { if (it) "belt off" else "ok" })
         line("wheel speeds", c.wheels?.joinToString(" ")); line("wheel pulses", c.wheelPulses?.joinToString(" "))

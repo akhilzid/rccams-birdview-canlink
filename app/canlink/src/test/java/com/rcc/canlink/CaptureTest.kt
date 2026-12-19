@@ -197,7 +197,8 @@ class CaptureTest {
         car.can(0x113, b(0, 0, 0x83, 0x14)); assertEquals(788, car.torque)
         car.can(0x248, b(0x0C, 0x80, 0, 0, 0x06, 0x80)); assertEquals(200, car.drawnRaw); assertEquals(104, car.acLoadRaw)
         car.can(0x243, b(0, 76, 0, 0x17, 0x59, 0xF0, 0, 0)); assertEquals(93, car.regenRaw); assertEquals(332.0f, car.packVolts!!, 0.01f)
-        car.can(0x2D0, b(134, 0, 0, 0x80)); assertEquals(true, car.headlamps)
+        car.can(0x2D0, b(134, 0, 0, 0x80)); assertEquals(true, car.lampsByAuto)       // (taken for the headlamps until 0.25.0)
+        car.can(0x2E2, b(0x86)); assertEquals(true, car.headlamps)
         car.can(0x244, b(0x40, 0, 0x80, 0, 0, 0)); assertEquals(true, car.driveEngaged); assertEquals(true, car.acRunning)
     }
 

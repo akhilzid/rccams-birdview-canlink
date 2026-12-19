@@ -91,7 +91,21 @@ class Car {
     var cabinC: Float? = null              // 2CB byte 0 / 2 - 40: cabin temperature? (fell with the A/C on, rose with it off)
     var evaporatorC: Float? = null         // 2CB byte 4 / 2 - 40: evaporator? (8.5 °C with the compressor running, ~29.5 off)
     var motorTempRaw: Int? = null          // 2D4 byte 6: motor or coolant temperature? 52-59, rises driving, falls standing; unit unknown
-    var headlamps: Boolean? = null         // 2D0 byte 3 bit 7 (= 2E2 byte 0 bit 7); [lights] is the park/position lamps
+    /**
+     * The low beam: 2E2 byte 0 bit 7, lit by the knob's AUTO position or by hand. Until 0.25.0 this was read from 2D0
+     * byte 3 bit 7, which is set only while AUTO has lit the lamps (the owner, 19 Dec 2026: "we actually detected the
+     * position of the twisting knob"; their turn through the positions, each held: AUTO 2D0 b3 = 82 and 2E2 b0 = 86;
+     * park 2D0 b3 = 02, 2E2 b0 = 06; headlamps by hand 2D0 b3 = 02, 2E2 b0 = 86). [lights] is the park lamps, on with all three.
+     */
+    var headlamps: Boolean? = null
+    var lampsByAuto: Boolean? = null       // 2D0 byte 3 bit 7: the lamps are lit by the knob's AUTO position
+    /**
+     * The high beam, by the stalk (2D2 byte 5 bit 4: pushed for main beam or pulled for a flash) and by the lamp
+     * (3B2 byte 4 bit 1, a quarter of a second later); found in the same test: on 3.5 s at the push, 1.1 s at the pull,
+     * no change anywhere else. A flash works with the lamps off too.
+     */
+    var highBeamAsked: Boolean? = null; var highBeamLit: Boolean? = null
+    val highBeam get() = highBeamAsked == true || highBeamLit == true
     var rearDemist: Boolean? = null        // 2D2 byte 1 bit 1
     var standstill: Boolean? = null        // 295 byte 4 bit 7: on below about 1 km/h, off above about 3
     var driveEngaged: Boolean? = null      // 244 byte 0 bit 6: on in D or R (a short pulse when the car is switched on)
@@ -228,13 +242,15 @@ class Car {
                 if (u(d, 1) and 0x80 != 0) leftLitAt = CarLamps.steadyMs()
                 if (u(d, 1) and 0x10 != 0) rightLitAt = CarLamps.steadyMs()
                 set("brake", brake, u(d, 2) and 0x80 != 0) { brake = it }
+                set("highBeamAsked", highBeamAsked, u(d, 5) and 0x10 != 0) { highBeamAsked = it }
                 set("locked", locked, u(d, 6) and 0x20 == 0) { locked = it }
             }
             0x2D0 -> if (d.size >= 2) {
                 set("reverseEngaged", reverseEngaged, u(d, 1) and 0x40 != 0) { reverseEngaged = it }
                 set("volts12", volts12, u(d, 0) / 10f) { volts12 = it }
-                if (d.size >= 4) set("headlamps", headlamps, u(d, 3) and 0x80 != 0) { headlamps = it }
+                if (d.size >= 4) set("lampsByAuto", lampsByAuto, u(d, 3) and 0x80 != 0) { lampsByAuto = it }
             }
+            0x2E2 -> if (d.size >= 1) set("headlamps", headlamps, u(d, 0) and 0x80 != 0) { headlamps = it }
             0x113 -> if (d.size >= 4) torque = ((u(d, 2) shl 8) or u(d, 3)) - 32768
             0x248 -> if (d.size >= 6) { drawnRaw = (u(d, 0) shl 4) or (u(d, 1) shr 4); acLoadRaw = (u(d, 4) shl 4) or (u(d, 5) shr 4) }
             0x2CB -> if (d.size >= 5) {
@@ -272,6 +288,7 @@ class Car {
                     (if (b and 0x08 != 0) 0x20 else 0) or (if (b and 0x01 != 0) 0x10 else 0) or (if (b and 0x80 != 0) 0x08 else 0)
                 set("doors", doors, v) { doors = it }
                 if (d.size >= 5) set("drlOn", drlOn, u(d, 4) and 0x10 != 0) { drlOn = it }
+                if (d.size >= 5) set("highBeamLit", highBeamLit, u(d, 4) and 0x02 != 0) { highBeamLit = it }
             }
             0x0C0 -> if (d.size >= 2) {
                 val v = u(d, 0) or (u(d, 1) shl 8)
@@ -347,7 +364,8 @@ class Car {
             // 18 Dec 2026: torque, power drawn and A/C load, temperatures, motor temperature, standstill, the car's clock,
             // the accelerometer, the trip metres (each changes 0.1-3 times a second while driving: about 15 a second together)
             0x113, 0x248, 0x2CB, 0x2D4, 0x295, 0x3C0, 0x2DA, 0x176,
-            0x2B7)                                            // the range left (18 Dec 2026)
+            0x2B7,                                            // the range left (18 Dec 2026)
+            0x2E2)                                            // the low beam (19 Dec 2026)
     }
     private fun s16(d: ByteArray, i: Int): Int { val v = (u(d, i) shl 8) or u(d, i + 1); return if (v >= 0x8000) v - 0x10000 else v }
 }
