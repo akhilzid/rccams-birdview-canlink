@@ -20,6 +20,44 @@ Two Android apps for a car fitted with an aftermarket Android stereo (Flyaudio/A
 product. Both apps run as part of Android's system on the stereo and change how the stereo behaves; read "What the
 apps change on the stereo" before installing anything. There is no warranty of any kind (see `LICENSE`).
 
+## Screenshots
+
+**CAN Link** as the stereo's home: the dashboard, and Android Auto shown inside the home beside the car's readings
+(the map is covered in this picture).
+
+| Dashboard | Android Auto in the home |
+|---|---|
+| ![Dashboard](docs/screenshots/dashboard.png) | ![Android Auto in the home](docs/screenshots/android_auto.png) |
+
+A phone call while another app is in front: a notice with the caller and buttons, then a slim bar for as long as the
+call lasts (the caller here is made up).
+
+| Incoming call | Call in progress |
+|---|---|
+| ![Call notice](docs/screenshots/call_notice.png) | ![Call bar](docs/screenshots/call_bar.png) |
+
+**Bird view.** These pictures are **simulated**: the real app, running on a virtual device, is given made-up camera
+pictures of a car driving over a chessboard (worked out from the cameras' calibration by `sim/synth_board.py`) and the
+wheel and steering values that go with them (`sim/synth_play.py`). Everything on the screen is drawn by the app. The
+board is flat and nothing stands on it, so they do not show how things that stand up (walls, other cars) are
+stretched in any view from above; the animations run faster than real time.
+
+| Reversing: the ground kept under the car, guides that follow the steering | 3D view |
+|---|---|
+| ![Bird view while reversing](docs/screenshots/birdview.jpg) | ![3D view](docs/screenshots/birdview_3d.jpg) |
+
+The whole drive (straight, a bend, a stop, then reversing), and the same drive in the 3D view:
+
+| ![The drive from above](docs/screenshots/birdview_drive.gif) | ![The drive in 3D](docs/screenshots/birdview_3d.gif) |
+|---|---|
+
+Folding mirrors: the mirror cameras then look elsewhere, and the app, which tells the fold from the picture, switches
+to its tables for folded mirrors a few seconds later (until then the sides are askew), and back when they unfold.
+
+| Mirrors folded | Folding and unfolding |
+|---|---|
+| ![Mirrors folded](docs/screenshots/birdview_folded.jpg) | ![Mirrors folding](docs/screenshots/birdview_fold.gif) |
+
 ## What it needs
 
 - The stereo must be signed with Android's public platform **test** key, as many such units are: both apps are
