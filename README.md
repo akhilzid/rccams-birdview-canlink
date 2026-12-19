@@ -23,7 +23,7 @@ apps change on the stereo" before installing anything. There is no warranty of a
 ## Screenshots
 
 **CAN Link** as the stereo's home: the dashboard, and Android Auto shown inside the home beside the car's readings
-(the map is covered in this picture).
+(the car's doors were open when these were taken).
 
 | Dashboard | Android Auto in the home |
 |---|---|
