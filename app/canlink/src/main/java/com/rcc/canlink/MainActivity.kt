@@ -113,9 +113,10 @@ class MainActivity : Activity() {
             item(into, title, note, p.getBoolean(key, def)) { v -> p.edit().putBoolean(key, v).apply(); LinkService.instance?.apply() }
         a.addView(label("Home & screens"))
         item(a, "Home screen", "CAN Link as the stereo's home; the stereo's own launcher and widgets off", HomeActivity.isOn(this)) { v -> L.i(HomeActivity.set(this, v)) }
-        pref(a, "Android Auto in the home", "aa_home", true, "Shown in the home screen while a phone is connected")
+        pref(a, "Android Auto in the home", "aa_home", true, "Shown in the home screen while a phone is connected, down to the screen's edge with the car's readings beside it; the phone is asked for a picture of that shape when it next connects")
         pref(a, "Home without the bottom bar", "home_no_bar", true, "The stereo's bar with Home and Back is hidden while the home shows (its own touch buttons do the same); a swipe up from the bottom edge shows it for a moment. Android Auto then reaches the screen's edge, in a new shape the phone is told when it next connects")
-        pref(a, "Android Auto fits the screen", "aa_fit", true, "One layout: its picture down to the bottom bar, the car's readings beside it. The phone is asked for a picture of that shape when it next connects. Off: Large / Half with the plain 16:9 picture")
+        pref(a, "Night look", "night_look", true, "The home is drawn dimmer while the car's park lamps or headlamps are on, or after sunset; Android Auto's own picture is left as the phone sends it")
+        pref(a, "Android Auto's day and night by the car", "aa_night", false, "A trial: the phone is told day or night (the car's lamps, or sunset) through the stereo's Android Auto receiver, which announces that signal and never sends it, so \"Automatic\" on the phone stays on day. A part of CAN Link then runs inside that receiver")
         pref(a, "Android Auto drawn directly", "aa_direct", true, "Its picture goes straight to the screen, not through the home's own drawing (smooth while the home is busy); off: drawn with the home, its pictures counted in the log; applies when the home opens again")
         pref(a, "Calls leave the screen alone", "call_gate", true, "At a phone call Android Auto's own full screen is kept away: the home shows Android Auto for it, other apps (the cameras too) a notice to tap; opening it by hand works as before")
         pref(a, "Door alert", "door_alert", true, "The car with its open doors, over other apps (not over the bird view)")

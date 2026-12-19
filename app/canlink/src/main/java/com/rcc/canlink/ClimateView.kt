@@ -13,7 +13,8 @@ import android.view.View
  * recirculation or fresh air, AUTO, and the two demisters. Everything is drawn here (no picture files).
  * What is switched on is bright, what is off is dim, so the row keeps its shape from one change to the next.
  */
-class ClimateView(ctx: Context, private val share: Float = 0.62f, var plain: Boolean = false) : View(ctx) {
+class ClimateView(ctx: Context, private val share: Float = 0.62f, var plain: Boolean = false,
+                  private val card: Boolean = false) : View(ctx) {       // `card`: in two rows, for the dashboard's climate card
     /** How dark the bar behind the row is, 0..1 (the pop-ups are see-through: the owner, 18 Dec 2026). */
     var barAlpha = 0.9f
     var climate: Car.Climate? = null
@@ -60,6 +61,7 @@ class ClimateView(ctx: Context, private val share: Float = 0.62f, var plain: Boo
     }
 
     override fun onMeasure(wSpec: Int, hSpec: Int) {
+        if (card) { setMeasuredDimension(MeasureSpec.getSize(wSpec), (CARD_ROW * 2 * dp).toInt()); return }
         val w = widths(climate)
         val total = pad * 2 + w.sum() + gap * (w.size - 1)
         setMeasuredDimension(total.toInt(), h.toInt())
@@ -67,8 +69,45 @@ class ClimateView(ctx: Context, private val share: Float = 0.62f, var plain: Boo
 
     private fun tempText(c: Car.Climate) = when (c.tempRaw) { 0 -> "--"; 0xFE -> "LO"; 0xFF -> "HI"; else -> "%.1f°".format(c.tempRaw / 2f) }
 
+    /**
+     * The same pictures in two rows, as wide as the view: the temperature large, the fan with its steps and AUTO in
+     * the first; where the air goes, A/C, recirculation and the two demisters in the second.
+     */
+    private fun drawCard(cv: Canvas, c: Car.Climate) {
+        val w = width.toFloat(); val on = c.on
+        val cy1 = CARD_ROW * 0.5f * dp; val cy2 = CARD_ROW * 1.5f * dp
+        text.textSize = 50f * dp; text.color = if (on) bright else dim
+        val t = if (on) tempText(c) else "OFF"
+        cv.drawText(t, 0f, cy1 + 17f * dp, text)
+        val tw = text.measureText("88.8°")
+        var x = tw + gap * 0.9f
+        fan(cv, x + icon * 0.4f, cy1, icon * 0.4f, if (on && c.fan > 0) bright else dim)
+        var bx = x + icon * 0.8f + 10f * dp
+        for (k in 1..7) {
+            fill.color = if (on && k <= c.fan) lit else dim
+            val bh = (10f + 4.5f * k) * dp
+            cv.drawRoundRect(RectF(bx, cy1 + 22f * dp - bh, bx + 6f * dp, cy1 + 22f * dp), 2f * dp, 2f * dp, fill)
+            bx += 8.6f * dp
+        }
+        text.textSize = 20f * dp; text.color = if (on && c.auto) lit else dim
+        cv.drawText("AUTO", w - text.measureText("AUTO"), cy1 + 7f * dp, text)
+        // the second row: five pictures spread over the width
+        val widths = floatArrayOf(icon, icon * 0.8f, icon * 1.45f, icon, icon)
+        val space = (w - widths.sum()) / (widths.size - 1)
+        x = 0f
+        val face = c.airTo == 6 || c.airTo == 5
+        val feet = c.airTo == 5 || c.airTo == 3 || c.airTo == 0x0C
+        val screen = c.airTo == 0x0C || c.airTo == 0x0B
+        person(cv, x, cy2 - icon / 2, icon, if (on) bright else dim, on && face, on && feet, on && screen); x += widths[0] + space
+        snow(cv, x + icon * 0.4f, cy2, icon * 0.36f, if (on && c.ac) lit else dim); x += widths[1] + space
+        car(cv, x + icon * 0.2f, cy2 - icon * 0.42f, icon * 1.25f, icon * 0.84f, if (on) bright else dim, c.recirculation, if (on) lit else dim); x += widths[2] + space
+        demist(cv, x, cy2 - icon / 2, icon, true, if (on && c.frontDemist) lit else dim); x += widths[3] + space
+        demist(cv, x, cy2 - icon / 2, icon, false, if (on && c.rearDemist) lit else dim)
+    }
+
     override fun onDraw(cv: Canvas) {
         val c = climate ?: return
+        if (card) { drawCard(cv, c); return }
         if (!plain) { back.color = (((barAlpha.coerceIn(0f, 1f) * 255).toInt()) shl 24) or 0x080D12; cv.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), 18f * dp, 18f * dp, back) }      // (on the home screen it stands on the page itself)
         val w = widths(c)
         val cy = height / 2f
@@ -123,6 +162,7 @@ class ClimateView(ctx: Context, private val share: Float = 0.62f, var plain: Boo
     }
 
     private fun stroke(color: Int, width: Float) = line.apply { this.color = color; strokeWidth = width * dp }
+    companion object { const val CARD_ROW = 84f }        // a row of the card, in the drawing's units
 
     private fun fan(cv: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
         fill.color = color

@@ -53,14 +53,34 @@ object Cluster {
 }
 
 /** The charge as a ring (270 degrees), the percent in the middle and the range under it. */
-class EnergyGauge(ctx: Context, private val u: Float, private val compact: Boolean = false) : View(ctx) {
+class EnergyGauge(ctx: Context, private val u: Float, private val compact: Boolean = false, private val bar: Boolean = false) : View(ctx) {
     var percent: Float? = null
     var rangeKm: Int? = null
     var estimated = false                              // the range is our estimate (the car's own has not come yet)
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
 
+    /** As a level bar (the strip beside Android Auto): the percent large on the left, the range on the right, the bar under both. */
+    private fun drawBar(cv: Canvas, w: Float, h: Float) {
+        val pc = percent
+        val tone = when { pc == null -> Cluster.DIM; pc < 10f -> Cluster.RED; pc < 20f -> Cluster.AMBER; else -> Cluster.GREEN }
+        p.style = Paint.Style.FILL; p.typeface = Cluster.bold(); p.textAlign = Paint.Align.LEFT
+        val big = if (pc == null) "–" else "%.0f".format(pc)
+        p.textSize = 40f * u; p.color = Cluster.BRIGHT; cv.drawText(big, 0f, 38f * u, p)
+        val bw = p.measureText(big)
+        p.textSize = 19f * u; p.color = Cluster.DIM; cv.drawText("%", bw + 3f * u, 38f * u, p)
+        rangeKm?.let { km ->
+            p.textAlign = Paint.Align.RIGHT
+            p.textSize = 24f * u; p.color = Cluster.TEXT; cv.drawText((if (estimated) "≈ " else "") + "$km km", w, 28f * u, p)
+            p.textSize = 12f * u; p.color = Cluster.FAINT; p.typeface = Typeface.DEFAULT; cv.drawText("RANGE", w, 44f * u, p)
+        }
+        val top = 54f * u; val high = 9f * u
+        p.color = Cluster.TRACK; cv.drawRoundRect(RectF(0f, top, w, top + high), high / 2, high / 2, p)
+        if (pc != null) { p.color = tone; cv.drawRoundRect(RectF(0f, top, maxOf(high, w * (pc / 100f).coerceIn(0f, 1f)), top + high), high / 2, high / 2, p) }
+    }
+
     override fun onDraw(cv: Canvas) {
         val w = width.toFloat(); val h = height.toFloat()
+        if (bar) { drawBar(cv, w, h); return }
         val r = minOf(w, h * 1.1f) * 0.36f; val cx = w / 2; val cy = r * 1.18f + 8f * u
         val sw = (if (compact) 14f else 18f) * u
         p.style = Paint.Style.STROKE; p.strokeWidth = sw; p.strokeCap = Paint.Cap.ROUND
@@ -189,7 +209,8 @@ class PowerGauge(ctx: Context, private val u: Float, private val bar: Boolean = 
  * it, and (with `header`) the speed and gear above. A tap opens the bird view (set by the home screen).
  */
 class CarClusterView(ctx: Context, private val u: Float, private val header: Boolean = true, private val chipScale: Float = 1f,
-                     private val warning: Boolean = true) : View(ctx) {       // `warning` off: where the warning stands in words beside it
+                     private val warning: Boolean = true,       // `warning` off: where the warning stands in words beside it
+                     private val zoom: Float = 1f) : View(ctx) {       // over 1: the picture larger than its room (its own empty rim, kept for open doors, goes over the edge)
     var car: Car? = null
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -217,7 +238,7 @@ class CarClusterView(ctx: Context, private val u: Float, private val header: Boo
         // as tall as there is room for, but narrow enough to leave the wheel chips room on both sides
         val chipRoom = 74f * u * chipScale * 1.1f
         val aspect = if (bmp != null) bmp.width.toFloat() / bmp.height else 0.67f
-        val ch = minOf(h - top - 16f * u, (w - chipRoom) / aspect)
+        val ch = minOf((h - top - 16f * u) * zoom, (w - chipRoom) / aspect)
         val cw = ch * aspect
         val left = (w - cw) / 2
         top += (h - top - 16f * u - ch) / 2

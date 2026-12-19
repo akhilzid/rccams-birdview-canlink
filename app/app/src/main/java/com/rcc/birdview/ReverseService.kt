@@ -56,7 +56,7 @@ class ReverseService : Service() {
 
     private fun note(msg: String) {
         Log.i("Birdview", "reverse watch: $msg")
-        try { log?.appendText(clock.format(Date()) + " " + msg + "\n") } catch (_: Exception) {}
+        log?.let { L.append(it, clock.format(Date()) + " " + msg) }
     }
 
     private val notices = object : BroadcastReceiver() {

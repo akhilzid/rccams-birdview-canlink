@@ -65,6 +65,8 @@ class LinkService : Service() {
         @Volatile var aaSessionRatio = 1f
         /** A call is on for which Android Auto's full screen was refused: the home shows Android Auto for it. */
         @Volatile var callView = false
+        /** Night, for the home's night look: the car's lamps on, or the sun down (Night.kt). */
+        @Volatile var night = false
         const val MOTION = "com.rcc.canlink.MOTION"
         const val RAW_PER_SECOND = 2750                // bytes a second on the line while the sniffer runs
         const val MOTION_GAP = 40L                     // ms between two MOTION broadcasts
@@ -86,6 +88,15 @@ class LinkService : Service() {
     val car = Car()
     /** Every km of driving, the four wheels' pulse counts against each other, into the log and tyres.csv (log only: no warning yet). */
     private var tyres: TyreWatch? = null
+    private val nightWatch = Night()
+    private var nightPretended: Boolean? = null         // for trying the night look: PRETEND `--es night on|off|auto`
+    // Positions others have asked for (the bird view, Android Auto): only to tell whether the sun is down (Night.kt)
+    private val places = object : android.location.LocationListener {
+        override fun onLocationChanged(l: android.location.Location) { nightWatch.place(l.latitude, l.longitude) }
+        override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
+        override fun onProviderEnabled(provider: String) {}
+        override fun onProviderDisabled(provider: String) {}
+    }
     /** Today's distance and energy, for the home screen (TripToday). */
     val trip by lazy { TripToday(this) }
     @Volatile var port: Port? = null; private set
@@ -144,6 +155,10 @@ class LinkService : Service() {
         registerReceiver(pretend, IntentFilter("com.rcc.canlink.PRETEND"), if (system) "android.permission.WRITE_SECURE_SETTINGS" else null, null)
         ui.post(tick)
         apply()
+        try {
+            (getSystemService(LOCATION_SERVICE) as android.location.LocationManager)
+                .requestLocationUpdates(android.location.LocationManager.PASSIVE_PROVIDER, 60_000L, 0f, places, mainLooper)
+        } catch (e: Throwable) { L.i("night look: no positions (${e.javaClass.simpleName}): by the car's lamps alone") }
         // The home was in front when the app was last stopped without its leave (an install, a crash): Android then shows
         // whatever lay under it (seen 19 Dec 2026: the stock Android Auto screen opened an hour before, and the bird
         // view). It is brought back, unless the cameras' picture is in front now.
@@ -440,6 +455,15 @@ class LinkService : Service() {
             if (carDirty) { carDirty = false; tell() }
             if (++ticks % 4 == 0) {
                 trip.feed(car, now)
+                val lit = car.lights == true || car.headlamps == true || ((car.ownFlags ?: 0) and 2) != 0
+                val told = nightWatch.isNight(lit, now, System.currentTimeMillis())
+                val n = nightPretended ?: told
+                if (n != night) {
+                    night = n; L.i(if (n) "night (${if (nightPretended != null) "pretended" else nightWatch.why})" else "day")
+                    // the phone is told at the change, not at the next 10 s round (the owner, 19 Dec 2026, of the first
+                    // try: "worked but took some time": 10 s and 8 s after the lamps)
+                    if (aaPhoneWas == true && prefs(this@LinkService).getBoolean("aa_night", false)) tellAaNight()
+                }
                 // by the real time passed: with the stereo busy these ticks come late (seen 17 Dec 2026: "266 a second"
                 // in the log on a drive, with 125 arriving)
                 rawPerSecond = ((car.rawSeen - rawAtLastTick) * 1000 / maxOf(1L, now - rateAt)).toInt(); rawAtLastTick = car.rawSeen; rateAt = now
@@ -503,6 +527,10 @@ class LinkService : Service() {
                     if (st == 1 || st == 2 || st == 4) gateDecided(true, "pretended")
                     onCallTold(id, st, i.getStringExtra("num"), i.getStringExtra("name")); return
                 }
+                // `--ez aanight true`: the report to the phone tried once, whatever the setting and without a phone
+                if (i.hasExtra("aanight")) { L.i("pretended report of night to the phone"); aaNightSaid = null; tellAaNight(); return }
+                // `--es night on` (or off; anything else: by the lamps and the sun again): the home's night look, for trying it
+                i.getStringExtra("night")?.let { nightPretended = when (it) { "on" -> true; "off" -> false; else -> null }; L.i("pretended night: $it"); return }
                 val own = i.getStringExtra("own")           // a whole message as the adapter would send it, in hex
                 if (own != null) { L.i("pretended adapter message $own"); reader.feed(ByteArray(own.length / 2) { own.substring(2 * it, 2 * it + 2).toInt(16).toByte() }); return }
                 val (id, hex) = (i.getStringExtra("can") ?: return).split(":")
@@ -597,13 +625,14 @@ class LinkService : Service() {
         val c = calls.told(id, st, num)
         L.i("call $id: state $st (${Calls.word(st)}), ${if (num != null) "with a number of ${num.length} characters" else "without a number"}; ${calls.count} call(s) on")
         if (c != null && name != null) c.name = name
-        else if (c != null && c.num != null && c.name == null) lookUpCaller(c)
+        else if (c != null && c.num != null && c.name == null && c.lookedUp != c.num) lookUpCaller(c)      // (once a number: one not in the phone book was asked for again at every news of the call)
         if (calls.count == 0 && (before > 0 || callView)) endCalls("the call has ended") else showOrHideCall()
     }
 
     /** The name the phone book has for the call's number (the phone's contacts, which the stereo keeps in Android's own contact store). */
     private fun lookUpCaller(c: Calls.One) {
         val num = c.num ?: return
+        c.lookedUp = num
         Thread {
             val name = try {
                 contentResolver.query(android.net.Uri.withAppendedPath(android.provider.ContactsContract.PhoneLookup.CONTENT_FILTER_URI, android.net.Uri.encode(num)),
@@ -760,7 +789,21 @@ class LinkService : Service() {
      * was told is noted (before anything is written: on the first run after this change the phone still has the plain
      * one), and the value the setting "Android Auto fits the screen" asks for is kept written for the next connection.
      */
-    private var aaPhoneWas: Boolean? = null
+    @Volatile private var aaPhoneWas: Boolean? = null
+    // Day or night to the phone through the stereo's receiver (AaNight.kt), every 10 s while a phone is connected (it
+    // costs one message between two processes; the phone may not have asked for the sensor yet at the first ones).
+    // What the receiver's side answers is logged when it changes.
+    private var aaNightSaid: String? = null
+    private val aaNightReply = object : android.os.ResultReceiver(Handler(android.os.Looper.getMainLooper())) {
+        override fun onReceiveResult(code: Int, b: android.os.Bundle?) {
+            val s = b?.getString("said") ?: return
+            if (s != aaNightSaid) { aaNightSaid = s; L.i("android auto night: $s") }
+        }
+    }
+    private fun tellAaNight() {
+        try { startService(Intent(this, AaNight::class.java).putExtra("night", night).putExtra("reply", aaNightReply)) }
+        catch (t: Throwable) { val s = "not started: ${t.javaClass.simpleName} ${t.message ?: ""}"; if (s != aaNightSaid) { aaNightSaid = s; L.i("android auto night: $s") } }
+    }
     private var aaShapeSaid: String? = null
     /** At once (the home saw a phone connect): not to wait for the next 10 s round. */
     fun shapeNow() { Thread { try { keepAaShape() } catch (e: Throwable) { L.e("picture shape", e) } }.start() }
@@ -769,13 +812,19 @@ class LinkService : Service() {
         val p = prefs(this)
         val connected = try { AaShape.phoneConnected(this) } catch (_: Throwable) { null }
         val now = AaShape.read()
-        if (connected == true && aaPhoneWas != true && (aaPhoneWas == false || !p.contains("aa_session_ratio"))) {
+        // (fitted while this app is the home and shows Android Auto in it; the plain shape back when either is switched off)
+        val want = AaShape.wanted(p.getBoolean("aa_home", true) && HomeActivity.isOn(this), p.getBoolean("home_no_bar", true))
+        // A phone found connected at this app's first look, with the property not as this app keeps it: the receiver
+        // has started anew since (it writes "1" at its start) and the phone connected before the shape was written back,
+        // so this connection has the shape the property holds now. Seen 19 Dec 2026 at an install with "Android Auto's
+        // day and night by the car" on (the install then restarts the receiver too): a 16:9 picture stretched to 650 high.
+        if (connected == true && aaPhoneWas != true && (aaPhoneWas == false || !p.contains("aa_session_ratio") || now != want)) {
             val r = now?.toFloatOrNull()?.takeIf { it in 0.3f..3f } ?: 1f
             aaSessionRatio = r; p.edit().putFloat("aa_session_ratio", r).apply()
             L.i("android auto: this connection's picture shape is %.3f (the picture is right %d high at %d wide)".format(r, AaShape.heightFor(AaShape.W, r), AaShape.W))
         }
         aaPhoneWas = connected
-        val want = AaShape.wanted(p.getBoolean("aa_fit", true), p.getBoolean("home_no_bar", true))
+        if (connected == true && p.getBoolean("aa_night", false)) tellAaNight()
         if (now != want) {
             val why = AaShape.write(want)
             val say = if (why == null) "android auto: picture shape written: $want (was ${now ?: "not set"}); the phone is told at its next connection" else "android auto: picture shape could not be written: $why"

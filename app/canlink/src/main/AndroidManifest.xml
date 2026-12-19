@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.GET_TASKS" />
     <!-- the call notice: the caller's name from the phone book, Answer / Decline / End call through the telephone service -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- positions others have asked for, only to tell whether the sun is down (the home's night look); never kept -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
     <uses-permission android:name="android.permission.MODIFY_PHONE_STATE" />
@@ -70,6 +72,9 @@
         <!-- Reads the adapter's line, keeps the car's state, shows the door alert, records, tells the bird view app. -->
         <!-- Started by this app itself, by the bird view app (the same system user) and from adb; closed to ordinary apps:
              a start can carry "replay", which makes the service play a recording in place of the car. -->
+        <!-- runs inside the stereo's Android Auto receiver, to report day or night to the phone (AaNight.kt); only
+             started with the setting "Android Auto's day and night by the car" on -->
+        <service android:name=".AaNight" android:exported="false" android:process="com.autochips.androidauto.service" />
         <service android:name=".LinkService" android:exported="true" android:permission="android.permission.WRITE_SECURE_SETTINGS" />
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>

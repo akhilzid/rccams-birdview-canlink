@@ -89,11 +89,12 @@ Nothing below happens until its switch is turned on in the app, unless it says "
   (`com.flyaudio.launcher`, `com.flyaudio.launcher.widget`) are switched off, and the default home is changed.
   The home lists the installed apps, shows what other apps are playing (with play, pause and skip), and hides the
   stereo's bottom bar while it shows (a swipe up from the bottom edge brings the bar back for a moment).
-- *Android Auto in the home* (always, while the home is on): the home connects to the stock Android Auto app's
-  service and shows its picture inside the home. *Android Auto fits the screen* writes the system setting
-  `persist.androidauto.pixelAspectRatio`, which the stereo's Android Auto service passes to the phone at each
-  connection, so that the phone draws a picture of the home's shape. The stock Android Auto app's own full screen
-  is not made for that shape and may show it stretched; switch the setting off to get the plain picture back.
+- *Android Auto in the home* (on as shipped, while the home is on): the home connects to the stock Android Auto
+  app's service and shows its picture inside the home, down to the screen's edge. For that it writes the system
+  setting `persist.androidauto.pixelAspectRatio`, which the stereo's Android Auto service passes to the phone at
+  each connection, so that the phone draws a picture of the home's shape. The stock Android Auto app's own full
+  screen is not made for that shape and may show it stretched. With this switch or the home switched off, the plain
+  value is written back; the phone takes it at its next connection.
 - *Calls leave the screen alone* (on as shipped): at a phone call the stock Android Auto app opens its own full
   screen over whatever is showing, the cameras included. CAN Link stops that with an Android **activity
   controller**: Android then asks CAN Link before every screen starts, on the whole stereo, and CAN Link refuses
@@ -103,6 +104,14 @@ Nothing below happens until its switch is turned on in the app, unless it says "
   stereo's telephone service. Numbers and names are shown only; they are not written to the log or stored.
 - *Back after the car is switched on* (always): the app enters itself on the stereo's start-at-wake list (the
   quick-boot manager's list and the property `sys.qb.startapp_onresume`) and starts at boot.
+- *Night look* (on by default): the home is drawn dimmer while the car's park lamps or headlamps are on, or after
+  sunset. For the sunset it listens to positions other apps have asked the stereo's GPS for; the position is held
+  to the whole degree in memory and is not written to the log or stored. Android Auto's own picture is not dimmed.
+- *Android Auto's day and night by the car* (off by default, a trial): the stereo's Android Auto receiver announces
+  a night signal to the phone and never sends it, so "Automatic" day/night on the phone stays on day. With this on,
+  a small part of CAN Link runs **inside the receiver's process** (both belong to the system user) and calls the
+  receiver's own, unused night report while a phone is connected. The stereo's program is not changed, and it is
+  only done on the receiver build it was written for. Updating or stopping CAN Link then also restarts the receiver.
 - *What it keeps* (always): a log, the tyre record `tyres.csv` (odometer, time and the wheels' pulse counts for each
   kilometre) and, with *Record the line*, everything the adapter sends, in the app's folder on the stereo's shared
   storage (`Android/data/com.rcc.canlink/files`). On Android 9 other apps with the storage permission can read that

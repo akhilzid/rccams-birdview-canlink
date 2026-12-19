@@ -20,9 +20,26 @@ object L {
         val line = clock.format(Date()) + " " + msg
         last.addLast(line)
         while (last.size > 7) last.removeFirst()
-        try { file?.appendText(line + "\n") } catch (_: Exception) {}
+        file?.let { append(it, line) }
         onLine?.invoke()
     }
+
+    /**
+     * A line onto a log file that is kept to about 2 MB: the full one becomes "<name>.old" (the one before that goes).
+     * The files grew without end before (6 MB in four days, 19 Dec 2026): with "Always on" the app writes two lines
+     * every ten seconds for as long as the car is on.
+     */
+    @Synchronized
+    fun append(f: File, line: String) {
+        try {
+            var n = sizes[f.path] ?: f.length()
+            if (n > LOG_MOST) { val old = File(f.path + ".old"); old.delete(); f.renameTo(old); n = 0 }
+            f.appendText(line + "\n")
+            sizes[f.path] = n + line.length + 1
+        } catch (_: Exception) {}
+    }
+    const val LOG_MOST = 2L * 1024 * 1024
+    private val sizes = HashMap<String, Long>()
 
     fun e(msg: String, t: Throwable? = null) {
         if (t != null) Log.e(TAG, msg, t)

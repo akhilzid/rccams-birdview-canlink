@@ -34,8 +34,11 @@ object AaShape {
     /** The height at which a picture drawn for `ratio` looks right when shown `w` wide. */
     fun heightFor(w: Int, ratio: Float): Int = Math.round(w / (16f / 9f * ratio))
 
-    /** What the setting "Android Auto fits the screen" asks for. */
-    fun wanted(fit: Boolean, noBar: Boolean): String = if (fit) ratioFor(W, highMost(noBar)) else PLAIN
+    /**
+     * The value to keep written: the home's own area's while the home shows Android Auto (`fitted`), else the plain
+     * one, so that the stock Android Auto app's own full screen gets the picture it is made for.
+     */
+    fun wanted(fitted: Boolean, noBar: Boolean): String = if (fitted) ratioFor(W, highMost(noBar)) else PLAIN
 
     fun read(): String? = try {
         (Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, PROP) as? String)?.takeIf { it.isNotEmpty() }

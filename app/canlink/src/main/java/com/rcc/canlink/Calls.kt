@@ -17,6 +17,7 @@ class Calls(private val clock: () -> Long) {
         var activeAt = 0L              // when it was first answered: the running time counts from there, across a hold
         var num: String? = null
         var name: String? = null
+        var lookedUp: String? = null   // the number the phone book has been asked for (found or not)
     }
 
     enum class Kind { RINGING, DIALLING, LIVE }

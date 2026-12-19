@@ -11,8 +11,8 @@ android {
         applicationId = "com.rcc.birdview"
         minSdk = 28          // the Tiago EV's stereo is Android 9
         targetSdk = 28
-        versionCode = 94
-        versionName = "0.42.4"
+        versionCode = 95
+        versionName = "0.42.5"
     }
     // Signed with Android's public platform test key, which the stereo's maker signed the whole unit with
     // (SHA-1 27:19:6E:38:...:3D:FA, checked on the unit). With android.uid.system in the manifest that makes this a

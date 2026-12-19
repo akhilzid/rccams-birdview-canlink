@@ -50,15 +50,12 @@ class HomeActivity : Activity() {
     private lateinit var outside: TextView
     private lateinit var volts: TextView
     private lateinit var grid: GridView
-    // the car-cluster home (redesign of 18 Dec 2026): three layouts, the apps one and Android Auto large or half
+    // the car-cluster home (redesign of 18 Dec 2026): two layouts, the dashboard and Android Auto with a strip of readings beside it
     private var u = 1f                                   // the screen's width over the mock-ups' 1280
     private lateinit var clusterBox: android.widget.FrameLayout
-    private lateinit var largeBox: android.widget.FrameLayout
-    private lateinit var halfBox: android.widget.FrameLayout
     private lateinit var appsPanel: android.widget.FrameLayout
     private lateinit var segApps: TextView; private lateinit var segAa: TextView; private lateinit var segAll: TextView
     private var allApps = false                 // "All apps" chosen in the top bar: the list of apps over the dashboard's right side
-    private lateinit var segLarge: TextView; private lateinit var segHalf: TextView; private lateinit var layoutSwitch: View
     private val energy = ArrayList<EnergyGauge>(); private val power = ArrayList<PowerGauge>(); private val cars = ArrayList<CarClusterView>()
     private val speeds = ArrayList<TextView>(); private val warns = ArrayList<TextView>()
     private val trips = ArrayList<TextView>(); private val climates = ArrayList<TextView>()
@@ -67,7 +64,6 @@ class HomeActivity : Activity() {
     private lateinit var npSource: TextView
     // the half layout's bar under Android Auto: hidden while nothing readable plays (Android Auto's own music never
     // shows here: the stereo's Android Auto keeps no media session, so its song is only in its own picture)
-    private var halfNpBar: View? = null
     private val nowPlaying by lazy { NowPlaying(this, ui) { ui.post { showTrack() } } }
 
     private fun showTrack() {
@@ -77,11 +73,33 @@ class HomeActivity : Activity() {
         for (v in npArts) v.setImageBitmap(t?.art)
         for (v in npPlays) v.playing = t?.playing == true
         npSource.text = if (t == null) "NOW PLAYING" else "NOW PLAYING · ${t.source.uppercase()}"
-        halfNpBar?.visibility = if (t == null) View.INVISIBLE else View.VISIBLE
     }
     private lateinit var tripKm: TextView; private lateinit var tripKwh: TextView; private lateinit var tripWh: TextView
-    private lateinit var climTemp: TextView; private lateinit var climText: TextView
-    private var large = true                              // Android Auto large (true) or half
+    private lateinit var tripTime: TextView; private lateinit var tripTop: TextView; private lateinit var tripBack: TextView
+    private lateinit var rootBox: android.widget.FrameLayout
+    private val dashCards = ArrayList<View>()            // the dashboard's trip, now playing and climate cards
+    private var nightShown: Boolean? = null
+
+    /**
+     * The night look (the owner, 19 Dec 2026): everything of the home but Android Auto's picture (it has its own night
+     * colours) drawn at about two thirds of its brightness, with a little less blue, while LinkService says it is night.
+     */
+    private fun nightLook() {
+        val night = LinkService.night && LinkService.prefs(this).getBoolean("night_look", true)
+        if (night == nightShown) return
+        val first = nightShown == null
+        nightShown = night
+        val paint = if (night) android.graphics.Paint().apply { colorFilter = android.graphics.ColorMatrixColorFilter(Night.LOOK) } else null
+        for (k in 0 until rootBox.childCount) {
+            val v = rootBox.getChildAt(k); if (v === aaView) continue
+            v.setLayerType(if (night) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE, paint)
+        }
+        rootBox.background?.colorFilter = paint?.colorFilter
+        rootBox.invalidate()
+        if (night || !first) L.i("home: night look " + if (night) "on" else "off")
+    }
+    private lateinit var climTemp: TextView; private lateinit var dashClimate: ClimateView
+    private lateinit var dashCar: View          // the dashboard's car: taller while no favourite is pinned under it
     private var apps: List<ResolveInfo> = emptyList()
     private var all: List<ResolveInfo> = emptyList()
     private lateinit var favRow: LinearLayout
@@ -93,9 +111,11 @@ class HomeActivity : Activity() {
     private lateinit var aaTile: TextView
     private lateinit var aaView: View
     private var aaDirect = true                 // the setting "Android Auto drawn directly" (aa_direct) this screen was made with
-    private var fit = true                      // the setting "Android Auto fits the screen" (aa_fit): one layout, no Large / Half
     private lateinit var fitBox: android.widget.FrameLayout
     private lateinit var fitHint: TextView      // under the picture while this connection still has the other shape
+    private lateinit var fitSpeed: TextView; private lateinit var fitGear: TextView          // the strip beside Android Auto
+    private lateinit var fitClim: TextView; private lateinit var fitClimSub: TextView
+    private lateinit var fitTrip: TextView; private lateinit var fitTripSub: TextView
     private var pollWas: Boolean? = null
     private var noBar = true                    // the setting "Home without the bottom bar" (home_no_bar) this screen was made with
     private var more = 0                        // the height that gives, in the mock-ups' units: 60 or 0
@@ -132,14 +152,15 @@ class HomeActivity : Activity() {
         segAa.visibility = if (allowed) View.VISIBLE else View.GONE
         if (show) allApps = false                     // (Android Auto came by itself, a phone or a call: the list is shut)
         appsPanel.visibility = if (!show && allApps) View.VISIBLE else View.GONE
-        seg(segApps, !show && !allApps); seg(segAa, show); seg(segAll, !show && allApps); seg(segLarge, large); seg(segHalf, !large)
+        // (the list is not as high as the cards on the right since they reach the screen's edge: they go while it shows)
+        for (v in dashCards) v.visibility = if (allApps) View.INVISIBLE else View.VISIBLE
+        seg(segApps, !show && !allApps); seg(segAa, show); seg(segAll, !show && allApps)
         if (show != showingAa) L.i("home: ${if (show) "Android Auto shown" else "dashboard shown"}" + (if (show && LinkService.callView) " (for the call)" else "") + if (want == WANT_AUTO) " (phone ${if (connected) "connected" else "not connected"})" else "")
         // fitted: as high as the shape this connection's phone was told makes it (590 for the fitted shape, 540 for a
         // plain 16:9 one from before the setting, until the phone connects again)
         val fitHigh = AaShape.heightFor(AaShape.W, LinkService.aaSessionRatio).coerceIn(300, AaShape.highMost(noBar))
-        val r = if (!show) intArrayOf(0, 0, 1, 1) else if (fit) intArrayOf(AaShape.X, AaShape.Y, AaShape.W, fitHigh)
-            else if (large) intArrayOf(304, 70, 960, 540) else intArrayOf(512, 70, 744, 419)
-        val waiting = show && fit && phoneKnown && phoneOn && fitHigh < AaShape.highMost(noBar) - 4
+        val r = if (!show) intArrayOf(0, 0, 1, 1) else intArrayOf(AaShape.X, AaShape.Y, AaShape.W, fitHigh)
+        val waiting = show && phoneKnown && phoneOn && fitHigh < AaShape.highMost(noBar) - 4
         if ((fitHint.visibility == View.VISIBLE) != waiting) fitHint.visibility = if (waiting) View.VISIBLE else View.GONE
         val lp = aaView.layoutParams as android.widget.FrameLayout.LayoutParams
         val want4 = intArrayOf((r[0] * u).toInt(), (r[1] * u).toInt(), if (show) (r[2] * u).toInt() else 1, if (show) (r[3] * u).toInt() else 1)
@@ -154,10 +175,7 @@ class HomeActivity : Activity() {
         aaView.layoutParams = android.widget.FrameLayout.LayoutParams(want4[2], want4[3]).apply { leftMargin = want4[0]; topMargin = want4[1] }
         aaNoPhone.layoutParams = android.widget.FrameLayout.LayoutParams(want4[2], want4[3]).apply { leftMargin = want4[0]; topMargin = want4[1] }
         clusterBox.visibility = if (show) View.GONE else View.VISIBLE
-        fitBox.visibility = if (show && fit) View.VISIBLE else View.GONE
-        largeBox.visibility = if (show && !fit && large) View.VISIBLE else View.GONE
-        halfBox.visibility = if (show && !fit && !large) View.VISIBLE else View.GONE
-        layoutSwitch.visibility = if (show && !fit) View.VISIBLE else View.GONE
+        fitBox.visibility = if (show) View.VISIBLE else View.GONE
     }
 
     // While Android Auto shows: every 5 s, how many of its pictures reached the screen and how often the now-playing
@@ -184,7 +202,7 @@ class HomeActivity : Activity() {
         L.i("android auto: %s, now playing told of %d changes%s, %s".format(
             if (aa.direct) "drawn directly (pictures not counted)" else "%.1f pictures/s shown".format((aa.pictures - reportPictures) / s), nowPlaying.refreshes - reportNp,
             if (t == null) "" else " (${if (t.playing) "playing" else "paused"}, art ${t.art?.let { "${it.width}x${it.height}" } ?: "none"})",
-            if (fit) "fitted" else if (large) "large" else "half"))
+            "fitted"))
         reportAt = now; reportPictures = aa.pictures; reportNp = nowPlaying.refreshes
     }
 
@@ -235,7 +253,7 @@ class HomeActivity : Activity() {
                 txt(16f, Cluster.DIM, true).apply { text = t; gravity = Gravity.CENTER; maxLines = 1; setPadding((20 * u).toInt(), (10 * u).toInt(), (20 * u).toInt(), (10 * u).toInt()); setOnClickListener { act() } }
                     .also { box.addView(it, if (w < 0) LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT) else LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)) }
             }
-            put(root, box, x, 10, w, -2); if (items[0].first == "◧ Large") layoutSwitch = box
+            put(root, box, x, 10, w, -2)
             return made
         }
         // Dashboard | Android Auto | All apps (the owner, 19 Dec 2026: "All apps" up here with the rest, "Apps" given a
@@ -247,9 +265,6 @@ class HomeActivity : Activity() {
         ).let { segApps = it[0]; segAa = it[1]; segAll = it[2] }
         // (a long press opened the stock Android Auto app, full screen, until 0.16.0; the owner, 19 Dec 2026: opened by hand
         // it showed a broken picture, and "I don't think we need the full screen anymore". It is still in the app list.)
-        large = prefs.getBoolean("aa_large", true)
-        segment(968, 220, "◧ Large" to { large = true; prefs.edit().putBoolean("aa_large", true).apply(); showingAa = !showingAa; placeAa() },
-            "◫ Half" to { large = false; prefs.edit().putBoolean("aa_large", false).apply(); showingAa = !showingAa; placeAa() }).let { segLarge = it[0]; segHalf = it[1] }
         put(root, txt(24f, Color.WHITE).apply {
             text = "⚙"; gravity = Gravity.CENTER; contentDescription = "CAN Link settings"
             background = GradientDrawable().apply { cornerRadius = 22f * u; setColor(Cluster.CARD) }
@@ -259,31 +274,42 @@ class HomeActivity : Activity() {
         // --- the apps layout: energy and power on the left, the car in the middle, trip / playing / climate on the right
         clusterBox = android.widget.FrameLayout(this); put(root, clusterBox, 0, 0, -1, -1)
         EnergyGauge(this, u).also { energy.add(it); put(clusterBox, it, 26, 64, 360, 300) }
-        PowerGauge(this, u).also { power.add(it); put(clusterBox, it, 26, 360, 360, 190) }
-        CarClusterView(this, u).also { cars.add(it); put(clusterBox, birdOnTap(it), 400, 64, 470, 500 + more) }
-        val tripCard = card(); put(clusterBox, tripCard, 890, 64, 366, 132)
+        PowerGauge(this, u).also { power.add(it); put(clusterBox, it, 26, 360 + more / 2, 360, 190) }
+        dashCar = CarClusterView(this, u).also { cars.add(it); put(clusterBox, birdOnTap(it), 400, 64, 470, 500 + more) }
+        // the three cards on the right take the whole height between the top bar and the screen's edge (the owner, 19 Dec
+        // 2026: with the bottom bar hidden the dashboard had an empty band below them), each a third of what was gained
+        val third = more / 3
+        val tripCard = card(); put(clusterBox, tripCard, 890, 64, 366, 164 + third)
         put(tripCard, txt(13f, Cluster.FAINT).apply { text = "TRIP TODAY"; letterSpacing = 0.12f }, 18, 16, -2, -2)
         tripKm = txt(30f, Color.WHITE, true); put(tripCard, tripKm, 18, 46, -2, -2); put(tripCard, txt(13f, Cluster.DIM).apply { text = "km" }, 18, 86, -2, -2)
         tripKwh = txt(30f, Color.WHITE, true); put(tripCard, tripKwh, 128, 46, -2, -2); put(tripCard, txt(13f, Cluster.DIM).apply { text = "kWh used" }, 128, 86, -2, -2)
         tripWh = txt(30f, Color.WHITE, true); put(tripCard, tripWh, 238, 46, -2, -2); put(tripCard, txt(13f, Cluster.DIM).apply { text = "Wh/km" }, 238, 86, -2, -2)
-        val playCard = card(); put(clusterBox, playCard, 890, 208, 366, 150)
+        // a second, smaller row (the owner, 19 Dec 2026: the card had room): time moving, top speed, energy taken back
+        tripTime = txt(20f, Cluster.TEXT, true); put(tripCard, tripTime, 18, 112 + third / 2, -2, -2); put(tripCard, txt(12f, Cluster.FAINT).apply { text = "h:mm moving" }, 18, 138 + third / 2, -2, -2)
+        tripTop = txt(20f, Cluster.TEXT, true); put(tripCard, tripTop, 128, 112 + third / 2, -2, -2); put(tripCard, txt(12f, Cluster.FAINT).apply { text = "km/h top" }, 128, 138 + third / 2, -2, -2)
+        tripBack = txt(20f, Cluster.GREEN, true); put(tripCard, tripBack, 238, 112 + third / 2, -2, -2); put(tripCard, txt(12f, Cluster.FAINT).apply { text = "kWh regen" }, 238, 138 + third / 2, -2, -2)
+        val playCard = card(); put(clusterBox, playCard, 890, 242 + third, 366, 176 + third)
         fun art() = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; clipToOutline = true
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF7B4BD1.toInt(), 0xFFD1478C.toInt())).apply { cornerRadius = 14f * u } }
-        art().also { npArts.add(it); put(playCard, it, 18, 27, 96, 96) }
-        npSource = txt(13f, Cluster.FAINT).apply { text = "NOW PLAYING"; letterSpacing = 0.12f; maxLines = 1 }; put(playCard, npSource, 128, 18, 226, -2)
-        txt(19f, Color.WHITE, true).also { npTitles.add(it); it.text = "Nothing playing"; it.maxLines = 1; it.ellipsize = android.text.TextUtils.TruncateAt.END; put(playCard, it, 128, 42, 226, -2) }
-        txt(15f, Cluster.DIM).also { npArtists.add(it); it.maxLines = 1; it.ellipsize = android.text.TextUtils.TruncateAt.END; put(playCard, it, 128, 70, 226, -2) }
+        art().also { npArts.add(it); put(playCard, it, 18, 44, 112, 112) }
+        npSource = txt(13f, Cluster.FAINT).apply { text = "NOW PLAYING"; letterSpacing = 0.12f; maxLines = 1 }; put(playCard, npSource, 18, 16, 330, -2)
+        txt(19f, Color.WHITE, true).also { npTitles.add(it); it.text = "Nothing playing"; it.maxLines = 1; it.ellipsize = android.text.TextUtils.TruncateAt.END; put(playCard, it, 144, 46, 210, -2) }
+        txt(15f, Cluster.DIM).also { npArtists.add(it); it.maxLines = 1; it.ellipsize = android.text.TextUtils.TruncateAt.END; put(playCard, it, 144, 74, 210, -2) }
         fun buttons(parent: android.view.ViewGroup, x: Int, y: Int, size: Int, step: Int) = intArrayOf(0, 1, 2).forEach { k ->
             MediaButton(this, k).also { b -> if (k == 1) npPlays.add(b); b.setOnClickListener { when (k) { 0 -> nowPlaying.previous(); 1 -> nowPlaying.playPause(); else -> nowPlaying.next() } }; put(parent, b, x + k * step, y, size, size) }
         }
-        buttons(playCard, 120, 98, 42, 58)
-        val climCard = card(); put(clusterBox, climCard, 890, 370, 366, 104)
-        put(climCard, txt(13f, Cluster.FAINT).apply { text = "CLIMATE"; letterSpacing = 0.12f }, 18, 18, -2, -2)
+        buttons(playCard, 138, 108, 46, 62)
+        // climate: the pop-up row's own pictures in two rows (the owner, 19 Dec 2026: "use icon for climate because we have
+        // enough space in it"); a dash until the car has told its climate
+        val climCard = card(); put(clusterBox, climCard, 890, 432 + 2 * third, 366, 180 + third)
+        put(climCard, txt(13f, Cluster.FAINT).apply { text = "CLIMATE"; letterSpacing = 0.12f }, 18, 16, -2, -2)
         climTemp = txt(30f, Color.WHITE, true); put(climCard, climTemp, 18, 42, -2, -2)
-        climText = txt(15f, Cluster.DIM).apply { setLineSpacing(0f, 1.3f) }; put(climCard, climText, 140, 30, 210, -2)
+        // (one unit of its drawing: the card's inner width over the 414 units its second row needs)
+        dashCards.add(tripCard); dashCards.add(playCard); dashCards.add(climCard)
+        dashClimate = ClimateView(this, share = 330f / 414f * 775f / 1280f, plain = true, card = true).also { put(climCard, it, 18, 36 + third / 2, 330, -2) }
         // the dock: the favourites (All apps and CAN Link's page are in the top bar; the car itself opens the bird view)
         favRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        put(clusterBox, favRow, 26, 570 + more, 920, 84)
+        put(clusterBox, favRow, 26, 570 + more, 850, 84)
         // all the apps, as a panel over the car and the cards ("All apps" in the top bar opens and shuts it)
         appsPanel = card().apply { visibility = View.GONE }; put(clusterBox, appsPanel, 400, 64, 856, 500 + more)
         grid = GridView(this).apply {
@@ -300,44 +326,38 @@ class HomeActivity : Activity() {
         }, android.widget.FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = (20 * u).toInt(); topMargin = (14 * u).toInt() })
         appsPanel.addView(grid, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT).apply { topMargin = (36 * u).toInt() })
 
-        // --- Android Auto fitted (the owner, 19 Dec 2026: no Large / Half, "better fit to the screen with everything in
+        // --- Android Auto fitted (the owner, 19 Dec 2026: in place of the earlier Large and Half layouts, "better fit to the screen with everything in
         // place"): the picture from the strip to the right edge and down to the bottom bar, in the shape the phone is
         // asked for (AaShape); in the strip the charge, speed, power, the car (it opens the bird view), climate and trip
-        fit = LinkService.prefs(this).getBoolean("aa_fit", true)
         fitBox = android.widget.FrameLayout(this).apply { visibility = View.GONE }; put(root, fitBox, 0, 0, -1, -1)
-        EnergyGauge(this, u, compact = true).also { energy.add(it); put(fitBox, it, 22, 62, 260, 186) }
-        txt(44f, Color.WHITE, true).also { speeds.add(it); it.gravity = Gravity.CENTER; put(fitBox, it, 16, 244, 272, -2) }
-        PowerGauge(this, u, bar = true).also { power.add(it); put(fitBox, it, 28, 298, 248, 68) }
-        txt(13f, 0xFFFFB3AD.toInt(), true).also { warns.add(it); put(fitBox, it, 28, 366, 248, -2) }
+        // The strip, top to bottom by what is looked at most while driving (the owner, 19 Dec 2026: "can we improve this
+        // area?", of the first one: a large charge ring on top, a small car, two lines of text at the bottom):
+        // the speed large with the gear as a badge
+        val speedRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        fitSpeed = txt(76f, Color.WHITE, true).also { speedRow.addView(it) }
+        speedRow.addView(txt(17f, Cluster.DIM).apply { text = "km/h"; setPadding((6 * u).toInt(), (34 * u).toInt(), (14 * u).toInt(), 0) })
+        fitGear = txt(30f, Color.WHITE, true).apply { gravity = Gravity.CENTER }.also { speedRow.addView(it, LinearLayout.LayoutParams((52 * u).toInt(), (52 * u).toInt())) }
+        put(fitBox, speedRow, 12, 62, 280, 92)
+        // the power bar, a little larger than in the first strip (its labels were small)
+        PowerGauge(this, u * 1.14f, bar = true).also { power.add(it); put(fitBox, it, 20, 158, 264, 76) }
+        // the charge as a card: percent, range, a level bar
+        put(fitBox, card().apply { EnergyGauge(context, u, bar = true).also { energy.add(it); addView(it, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT).apply { setMargins((16 * u).toInt(), (10 * u).toInt(), (16 * u).toInt(), (8 * u).toInt()) }) } }, 12, 240, 280, 86)
+        txt(14f, 0xFFFFB3AD.toInt(), true).also { warns.add(it); it.gravity = Gravity.CENTER; it.maxLines = 1; put(fitBox, it, 12, 332, 280, -2) }
+        // the car, as large as the strip allows: it is also the button for the bird view
         // (the warning stands in words above the car here: drawn over this small a car it covered the wheels' speeds, seen 19 Dec 2026)
-        CarClusterView(this, u, header = false, chipScale = 0.5f, warning = false).also { cars.add(it); put(fitBox, birdOnTap(it), 62, 386, 180, 156 + more) }
-        txt(15f, Cluster.TEXT).also { climates.add(it); put(fitBox, card().apply { addView(it, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT).apply { leftMargin = (14 * u).toInt(); topMargin = (13 * u).toInt() }) }, 16, 546 + more, 272, 48) }
-        txt(15f, Cluster.TEXT).also { trips.add(it); put(fitBox, card().apply { addView(it, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT).apply { leftMargin = (14 * u).toInt(); topMargin = (13 * u).toInt() }) }, 16, 600 + more, 272, 48) }
+        CarClusterView(this, u, header = false, chipScale = 0.85f, warning = false, zoom = 1.28f).also { cars.add(it); put(fitBox, birdOnTap(it), 12, 352, 280, 190 + more) }
+        // climate and trip as two tiles: a caption, the value large, a second line
+        fun tile(x: Int, caption: String): Pair<TextView, TextView> {
+            val c = card(); put(fitBox, c, x, 548 + more, 136, 104)
+            put(c, txt(11f, Cluster.FAINT).apply { text = caption; letterSpacing = 0.12f }, 14, 12, -2, -2)
+            val v = txt(27f, Color.WHITE, true).apply { maxLines = 1 }; put(c, v, 14, 32, 118, -2)
+            val sub = txt(13f, Cluster.DIM).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }; put(c, sub, 14, 72, 116, -2)
+            return v to sub
+        }
+        tile(12, "CLIMATE").let { fitClim = it.first; fitClimSub = it.second }
+        tile(156, "TRIP TODAY").let { fitTrip = it.first; fitTripSub = it.second }
         fitHint = txt(15f, Cluster.DIM).apply { text = "Connect the phone again once: Android Auto will then fill this space"; gravity = Gravity.CENTER; visibility = View.GONE }
         put(root, fitHint, AaShape.X, 622 + more, AaShape.W, -2)
-
-        // --- Android Auto large: a strip on the left
-        largeBox = android.widget.FrameLayout(this).apply { visibility = View.GONE }; put(root, largeBox, 0, 0, -1, -1)
-        EnergyGauge(this, u, compact = true).also { energy.add(it); put(largeBox, it, 20, 64, 270, 200) }
-        txt(48f, Color.WHITE, true).also { speeds.add(it); it.gravity = Gravity.CENTER; put(largeBox, it, 20, 262, 270, -2) }
-        PowerGauge(this, u, bar = true).also { power.add(it); put(largeBox, it, 30, 326, 250, 64) }
-        txt(14f, 0xFFFFB3AD.toInt(), true).also { warns.add(it); put(largeBox, it, 30, 392, 250, -2) }
-        txt(16f, Cluster.TEXT).also { climates.add(it); put(largeBox, card().apply { addView(it, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT).apply { leftMargin = (14 * u).toInt(); topMargin = (14 * u).toInt() }) }, 26, 432, 258, 56) }
-        txt(16f, Cluster.TEXT).also { trips.add(it); put(largeBox, card().apply { addView(it, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT).apply { leftMargin = (14 * u).toInt(); topMargin = (14 * u).toInt() }) }, 26, 498, 258, 56) }
-
-        // --- Android Auto half: a compact cluster and the car on the left, now playing under Android Auto
-        halfBox = android.widget.FrameLayout(this).apply { visibility = View.GONE }; put(root, halfBox, 0, 0, -1, -1)
-        EnergyGauge(this, u, compact = true).also { energy.add(it); put(halfBox, it, 10, 64, 240, 200) }
-        txt(44f, Color.WHITE, true).also { speeds.add(it); it.gravity = Gravity.CENTER; put(halfBox, it, 10, 262, 240, -2) }
-        PowerGauge(this, u, bar = true).also { power.add(it); put(halfBox, it, 26, 324, 210, 64) }
-        txt(15f, Cluster.TEXT).also { trips.add(it); put(halfBox, card().apply { addView(it, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT).apply { leftMargin = (14 * u).toInt(); topMargin = (14 * u).toInt() }) }, 20, 392, 226, 56) }
-        txt(15f, Cluster.TEXT).also { climates.add(it); put(halfBox, card().apply { addView(it, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT).apply { leftMargin = (14 * u).toInt(); topMargin = (14 * u).toInt() }) }, 20, 458, 226, 56) }
-        CarClusterView(this, u, header = false, chipScale = 0.6f).also { cars.add(it); put(halfBox, birdOnTap(it), 256, 64, 250, 430) }
-        val npBar = card(); put(halfBox, npBar, 512, 504, 744, 80); halfNpBar = npBar
-        art().also { npArts.add(it); put(npBar, it, 12, 11, 58, 58) }
-        txt(17f, Color.WHITE, true).also { npTitles.add(it); it.text = "Nothing playing"; it.maxLines = 1; it.ellipsize = android.text.TextUtils.TruncateAt.END; put(npBar, it, 84, 16, 460, -2) }
-        txt(14f, Cluster.DIM).also { npArtists.add(it); it.maxLines = 1; it.ellipsize = android.text.TextUtils.TruncateAt.END; put(npBar, it, 84, 44, 460, -2) }
-        buttons(npBar, 570, 18, 44, 56)
 
         // Android Auto itself (a dot in the corner while the apps show: AaLink)
         aaDirect = LinkService.prefs(this).getBoolean("aa_direct", true)
@@ -349,6 +369,7 @@ class HomeActivity : Activity() {
         root.addView(aaNoPhone, android.widget.FrameLayout.LayoutParams(1, 1))
         aa = AaLink(this, aaView)
         prefs.edit().remove("aa_want").apply()       // (0.11.0 kept the choice for good)
+        rootBox = root
         setContentView(root, ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         showingAa = true; placeAa()                   // (so that the first pass sets everything, not only what changed)
         showTrack()                                   // (nothing yet: the half layout's bar starts hidden)
@@ -357,8 +378,7 @@ class HomeActivity : Activity() {
     override fun onResume() {
         super.onResume()
         // the setting changed on CAN Link's page: this screen is made again with the other kind of view
-        if (LinkService.prefs(this).getBoolean("aa_direct", true) != aaDirect || LinkService.prefs(this).getBoolean("aa_fit", true) != fit ||
-            LinkService.prefs(this).getBoolean("home_no_bar", true) != noBar) {
+        if (LinkService.prefs(this).getBoolean("aa_direct", true) != aaDirect || LinkService.prefs(this).getBoolean("home_no_bar", true) != noBar) {
             L.i("home: made again for an Android Auto setting"); LinkService.instance?.shapeNow(); recreate(); return
         }
         // however this screen came up (a wake, the Home key, the first start): the reader and its companions are to run
@@ -418,21 +438,34 @@ class HomeActivity : Activity() {
                 sp.setSpan(android.text.style.ForegroundColorSpan(Cluster.BLUE), unitAt + 5, sp.length, 0)
                 sp.setSpan(android.text.style.RelativeSizeSpan(0.75f), unitAt + 5, sp.length, 0)
                 for (t in speeds) t.text = sp
+                fitSpeed.text = "%.0f".format(kmh)
+                val g = c.selector
+                fitGear.text = g?.toString() ?: ""
+                fitGear.background = if (g == null) null else GradientDrawable().apply {
+                    cornerRadius = 14f * u
+                    setColor(when (g) { 'D' -> 0xFF1F5E86.toInt(); 'S' -> 0xFF8A5A12.toInt(); 'R' -> 0xFF9A2F2A.toInt(); else -> Cluster.TRACK })
+                }
                 val w = Cluster.warnings(c).firstOrNull()
                 for (t in warns) t.text = w?.let { "⚠ $it" } ?: ""
                 val cl = c.climate
                 val climLine = if (cl == null) "Climate –" else if (!cl.on) "Climate off" else "${cl.temperature.removeSuffix(" °C")}°  ·  ${if (cl.auto) "Auto" else "Fan ${cl.fan}"}${if (cl.ac) " · AC" else ""}"
                 for (t in climates) t.text = climLine
-                climTemp.text = if (cl == null) "–" else if (!cl.on) "OFF" else cl.temperature.replace(" °C", "°")
-                climText.text = if (cl == null || !cl.on) "" else "${if (cl.auto) "Auto" else "Manual"} · AC ${if (cl.ac) "on" else "off"}\nFan ${cl.fan}${if (cl.air.isNotEmpty()) " · " + cl.air.replaceFirstChar { it.uppercase() } else ""}"
+                fitClim.text = if (cl == null) "–" else if (!cl.on) "Off" else cl.temperature.replace(" °C", "°")
+                fitClimSub.text = if (cl == null || !cl.on) "" else "${if (cl.auto) "Auto" else "Fan ${cl.fan}"}${if (cl.ac) " · AC" else ""}"
+                climTemp.text = if (cl == null) "–" else ""          // (the pictures say the rest)
+                if (dashClimate.climate != cl) dashClimate.climate = cl
             }
             svc?.trip?.let { t ->
                 tripKm.text = "%.1f".format(t.km); tripKwh.text = "%.1f".format(t.kwh); tripWh.text = t.whPerKm?.let { "%.0f".format(it) } ?: "–"
+                tripTime.text = "%d:%02d".format(t.movingMinutes / 60, t.movingMinutes % 60)
+                tripTop.text = "%.0f".format(t.topKmh); tripBack.text = "%.1f".format(t.backKwh)
                 val line = "%.1f km  ·  %s Wh/km".format(t.km, t.whPerKm?.let { "%.0f".format(it) } ?: "–")
                 for (x in trips) x.text = line
+                fitTrip.text = "%.1f km".format(t.km); fitTripSub.text = "${t.whPerKm?.let { "%.0f".format(it) } ?: "–"} Wh/km"
             }
             placeAa()
             aaReport()
+            nightLook()
             ui.postDelayed(this, 250)                     // four times a second: the power bar follows the pedal
         }
     }
@@ -473,6 +506,11 @@ class HomeActivity : Activity() {
         // the favourites, in the order the owner put them
         favRow.removeAllViews()
         val favs = fav.mapNotNull { k -> all.firstOrNull { keyOf(it) == k } }
+        // with nothing pinned the car takes the favourites' row as well
+        (dashCar.layoutParams as android.widget.FrameLayout.LayoutParams).let { lp ->
+            val high = ((500 + more + (if (favs.isEmpty()) 84 else 0)) * u).toInt()
+            if (lp.height != high) { lp.height = high; dashCar.layoutParams = lp }
+        }
         for (f in favs) favRow.addView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
             addView(ImageView(context).apply { setImageDrawable(try { f.loadIcon(pm) } catch (_: Throwable) { null }) }, LinearLayout.LayoutParams((56 * u).toInt(), (56 * u).toInt()))
