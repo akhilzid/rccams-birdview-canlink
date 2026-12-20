@@ -25,6 +25,23 @@ class PaintMaskTest {
         assertEquals(255, at(0, 0))         // the table's border is not "not seen"
     }
 
+    @Test fun whileTheMirrorsSwingOnlyFrontAndRearPaint() {
+        val t = table()                     // left half camera 1 (a side), right half camera 0 (front)
+        val ok = PaintMask.make(t, 40, 20, 15.0, 45.0)
+        val m = PaintMask.frontRearOnly(ok, t, null, 40, 20, 2)
+        fun at(x: Int, y: Int) = m[y * 40 + x].toInt() and 255
+        assertEquals(0, at(5, 3))           // a side camera's point
+        assertEquals(0, at(21, 3))          // front camera, but 2 points from a side camera's
+        assertEquals(255, at(23, 3))        // front camera, clear of the side camera
+        assertEquals(0, at(20, 9))          // the body
+        // the other state's table gives the right half's last columns to a side camera too: they go as well
+        val o = table(); for (y in 0 until 20) for (x in 36 until 40) { o[(y * 40 + x) * 4 + 1] = (3 * 85).toByte() }
+        val m2 = PaintMask.frontRearOnly(ok, t, o, 40, 20, 2)
+        assertEquals(0, m2[3 * 40 + 37].toInt() and 255)
+        assertEquals(0, m2[3 * 40 + 34].toInt() and 255)
+        assertEquals(255, m2[3 * 40 + 30].toInt() and 255)
+    }
+
     @Test fun frontCameraLosesTwoRowsBesideTheBodyOthersNone() {
         val b = table()          // left half camera 1, right half camera 0; body rows 8-11, columns 15-24
         // a 40 x 20 table over 600 x 300 mm: ext 300 front, 300 back, 150 to each side; a car of 600 x 300 covers it all

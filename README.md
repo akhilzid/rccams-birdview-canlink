@@ -29,6 +29,12 @@ apps change on the stereo" before installing anything. There is no warranty of a
 |---|---|
 | ![Dashboard](docs/screenshots/dashboard.png) | ![Android Auto in the home](docs/screenshots/android_auto.png) |
 
+Charging: the charging gun at its socket on the car's picture (green while the battery takes charge), the time left
+and when the charge should end, by the stereo's clock. The car's lamps were on, so the screen has its darker night
+look, and the front doors were open.
+
+![Charging](docs/screenshots/charging.png)
+
 A phone call while another app is in front: a notice with the caller and buttons, then a slim bar for as long as the
 call lasts (the caller here is made up).
 
@@ -130,11 +136,19 @@ Nothing below happens until its switch is turned on in the app, unless it says "
   in `DCIM/Camera` among them. Files marked with a star are kept.
 - It uses the stereo's GPS for the car's speed and for day or night. The position is not stored.
 - It writes the car's clock through the adapter (the stock app sends a wrong afternoon hour on a 12-hour clock).
+- The remembered ground under the car is moved by the car's own wheels when CAN Link tells them. The wheels do not say
+  which way they turn, and nothing on this car's bus does: the gear is taken at its word until the car's turning
+  sensor, against the steering wheel, or the pictures show otherwise (rolling down a slope against the gear). A roll
+  shown to go the other way is turned round from its start; until a roll's direction has been shown, nothing of it
+  is added to the remembered ground.
 - Folding mirrors are told from the picture. On the car it was built on, the mirrors' fold motors are also wired
   to two of the stereo's inputs; that wiring is particular to that car. It tells CAN Link whether the mirrors are
-  folded, and CAN Link warns when the car is driven above 15 km/h with them in. With the wires, the ground the two
-  mirror cameras show (and the 3D view or a side view) stands still without colour for the two seconds the mirrors
-  swing; front and rear views stay live.
+  folded; CAN Link draws them folded on its car picture and warns when the car is driven above 15 km/h with them
+  in. With the wires, the ground the two mirror cameras show is drawn without colour for the two seconds the mirrors
+  swing, from a look taken just before: moved with the car when CAN Link tells the wheels' turns, standing still
+  otherwise (as the 3D view or a side view does); front and rear views stay live. The strip of ground beside the car
+  that the folded cameras no longer see is filled from that same look, where the ground memory does not hold it
+  already.
 - Its tables (about 56 MB, made for one car's cameras) are kept apart from the program as a **data set**: a
   package built with them copies them into the app's storage once; a package built without them (`-PleanPack`,
   3 MB) uses the set that is there. A new set can be placed with `tools/pack_push.py` and is checked file by file

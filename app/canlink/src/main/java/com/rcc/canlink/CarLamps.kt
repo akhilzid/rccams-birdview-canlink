@@ -58,6 +58,7 @@ object CarLampsDraw {
     private const val DRL_X = 60f; private const val DRL_Y = 127f             // the daytime lamp, low in the bumper
     private const val FRONT_IND_X = 85f; private const val FRONT_IND_Y = 162f
     private const val MIRROR_X = 112f; private const val MIRROR_Y = 287f      // the repeater in the mirror
+    private const val FOLDED_X = 102f; private const val FOLDED_Y = 300f      // the same with the mirror folded: swung 46 degrees back about its foot
     private const val TAIL_X = 92f; private const val TAIL_Y = 548f
     private const val REAR_IND_X = 89f; private const val REAR_IND_Y = 534f
     private const val REVERSE_X = 70f; private const val REVERSE_Y = 572f
@@ -102,9 +103,10 @@ object CarLampsDraw {
 
     /**
      * The lamps themselves, over the car's picture. `flashOn`: the light half of the indicators' flash; `doors`:
-     * the open doors (Car.doors): an open front door has taken its mirror, and the repeater in it, along.
+     * the open doors (Car.doors): an open front door has taken its mirror, and the repeater in it, along; `folded`:
+     * the mirrors are folded, and their repeaters with them.
      */
-    @Synchronized fun over(cv: Canvas, l: CarLamps, flashOn: Boolean, doors: Int, left: Float, top: Float, s: Float) {
+    @Synchronized fun over(cv: Canvas, l: CarLamps, flashOn: Boolean, doors: Int, left: Float, top: Float, s: Float, folded: Boolean = false) {
         fun at(dx: Float, y: Float, side: Int, r: Float, rgb: Int, strength: Float) = spot(cv, left + (MID + side * dx) * s, top + y * s, r * s, rgb, strength)
         for (side in intArrayOf(-1, 1)) {
             if (l.drl) at(DRL_X, DRL_Y, side, 17f, WHITE, 0.95f)
@@ -115,7 +117,7 @@ object CarLampsDraw {
             if (indicating && flashOn) {
                 at(FRONT_IND_X, FRONT_IND_Y, side, 30f, AMBER, 1f)
                 at(REAR_IND_X, REAR_IND_Y, side, 30f, AMBER, 1f)
-                if (doors and (if (side < 0) 0x80 else 0x40) == 0) at(MIRROR_X, MIRROR_Y, side, 20f, AMBER, 1f)
+                if (doors and (if (side < 0) 0x80 else 0x40) == 0) { if (folded) at(FOLDED_X, FOLDED_Y, side, 20f, AMBER, 1f) else at(MIRROR_X, MIRROR_Y, side, 20f, AMBER, 1f) }
             }
         }
         if (l.brake) {          // the high stop lamp: a short red bar across the middle
@@ -125,5 +127,64 @@ object CarLampsDraw {
             paint.strokeWidth = 4f * s; paint.color = 0xFF000000.toInt() or RED; cv.drawLine(left + (MID - 28f) * s, y, left + (MID + 28f) * s, y, paint)
             paint.style = Paint.Style.FILL
         }
+    }
+}
+
+/**
+ * The charging gun in the car's socket, drawn beside the car's picture while the car says it is in (the owner, 20 Dec
+ * 2026: "the charging gun plugged in status in the car image in dashboard, may be with a gun image too"): the gun from
+ * above with a length of its cable; while the car charges, in green with a light at the socket that breathes.
+ */
+object CarPlugDraw {
+    // The socket in the car's picture (assets/car, 467 x 696): its lid as the 3D model has it (the owner: "the 3D
+    // design we have, that have the lid in correct spot"), on the left side above the rear wheel, 1370 mm behind the
+    // car's middle (the rear axle is at 1304), 830 mm up.
+    private const val PORT_X = 132f; private const val PORT_Y = 519f
+    private const val AWAY = 170f                       // the gun points away to the left and a little to the rear (degrees, clockwise from "right")
+    private const val GREEN = 0x3FD08A
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val cable = Path(); private val bolt = Path()
+
+    /** The lid standing open with no gun in: the flap from above, swung out forwards, with a warm light under it as an open door has. */
+    @Synchronized fun lid(cv: Canvas, left: Float, top: Float, s: Float) {
+        val px = left + PORT_X * s; val py = top + PORT_Y * s
+        val r = 34f * s
+        paint.style = Paint.Style.FILL
+        paint.shader = RadialGradient(px - 10f * s, py, r, intArrayOf(0xB0FF9A1F.toInt(), 0x50FF9A1F, 0x00FF9A1F), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
+        cv.drawCircle(px - 10f * s, py, r, paint); paint.shader = null
+        cv.save(); cv.translate(px, py); cv.rotate(-125f); cv.scale(s, s)        // hinged at its front edge: it points out to the left and forwards
+        paint.color = 0xFF2E86C9.toInt(); cv.drawRoundRect(-2f, -4.5f, 26f, 4.5f, 4.5f, 4.5f, paint)
+        paint.style = Paint.Style.STROKE; paint.strokeWidth = 1.4f; paint.color = 0xFFEAF4FF.toInt(); cv.drawRoundRect(-2f, -4.5f, 26f, 4.5f, 4.5f, 4.5f, paint)
+        paint.style = Paint.Style.FILL
+        cv.restore()
+    }
+
+    @Synchronized fun draw(cv: Canvas, charging: Boolean, left: Float, top: Float, s: Float, nowMs: Long = CarLamps.steadyMs()) {
+        val px = left + PORT_X * s; val py = top + PORT_Y * s
+        if (charging) {
+            // the light at the socket: once every two seconds from half to full
+            val k = 0.75f + 0.25f * Math.sin(nowMs % 2000L / 2000.0 * 2 * Math.PI).toFloat()
+            val r = 30f * s
+            paint.style = Paint.Style.FILL
+            paint.shader = RadialGradient(px, py, r, intArrayOf(((200 * k).toInt() shl 24) or GREEN, ((80 * k).toInt() shl 24) or GREEN, GREEN), floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
+            cv.drawCircle(px, py, r, paint); paint.shader = null
+        }
+        cv.save(); cv.translate(px, py); cv.rotate(AWAY); cv.scale(s, s)
+        // the cable: from the gun's back away in a bow, fading out
+        cable.rewind(); cable.moveTo(50f, 0f); cable.cubicTo(84f, 0f, 104f, -22f, 104f, -58f); cable.cubicTo(104f, -84f, 96f, -100f, 84f, -116f)
+        paint.style = Paint.Style.STROKE; paint.strokeCap = Paint.Cap.ROUND; paint.strokeWidth = 8f
+        val tint = if (charging) GREEN else 0x8794A2
+        paint.shader = LinearGradient(50f, 0f, 90f, -116f, intArrayOf(0xFF000000.toInt() or tint, 0xC0000000.toInt() or tint, tint), floatArrayOf(0f, 0.6f, 1f), Shader.TileMode.CLAMP)
+        cv.drawPath(cable, paint); paint.shader = null
+        // the gun: its nose in the socket, the body behind it
+        paint.style = Paint.Style.FILL
+        paint.color = 0xFF39424C.toInt(); cv.drawRoundRect(-5f, -7f, 18f, 7f, 4f, 4f, paint)
+        paint.color = 0xFFC9D2DC.toInt(); cv.drawRoundRect(14f, -12f, 54f, 12f, 8f, 8f, paint)
+        paint.color = 0xFF8D99A6.toInt(); cv.drawRoundRect(14f, -12f, 22f, 12f, 4f, 4f, paint)
+        paint.style = Paint.Style.STROKE; paint.strokeWidth = 1.6f; paint.color = 0xFF1B232B.toInt(); cv.drawRoundRect(14f, -12f, 54f, 12f, 8f, 8f, paint)
+        // a bolt on the body: green while charging
+        bolt.rewind(); bolt.moveTo(41f, -8f); bolt.lineTo(31f, 1.5f); bolt.lineTo(37f, 1.5f); bolt.lineTo(33f, 8f); bolt.lineTo(44f, -2f); bolt.lineTo(38f, -2f); bolt.close()
+        paint.style = Paint.Style.FILL; paint.color = if (charging) 0xFF18A862.toInt() else 0xFF6C7783.toInt(); cv.drawPath(bolt, paint)
+        cv.restore()
     }
 }

@@ -12,6 +12,9 @@ import android.opengl.Matrix
  * (sim/bowl.py, sim/car3d.py, sim/view3d.py draw the same picture on a computer); the shaders here are the
  * simulator's, rewritten for the stereo's graphics.
  */
+private const val PARK_FRONT = 0.45f       // how brightly the headlamps' pieces shine with the park lamps alone
+private const val HIGH_WIDER = 1.7f        // the headlamps' halo with the high beam, against the low beam's
+
 class Scene3D(private val pack: Pack) {
     @Volatile var turn = 0f            // degrees: 0 from behind the car looking forward, 90 from its right side
     @Volatile var height = 35f         // degrees above the ground; 90 is straight down
@@ -33,6 +36,15 @@ class Scene3D(private val pack: Pack) {
     /** The car's lights are on (it reports one "on" for parking lamps and headlamps alike); reverse gear is in. */
     @Volatile var lights = false
     @Volatile var reverse = false
+    /**
+     * The lamps one by one, when CAN Link tells them (CarSignals.lamps; null: only `lights` is known): park lamps
+     * light the headlamps' pieces dimly and the tail lamps, the low beam lights the headlamps fully, the high beam
+     * (also a flash with the lamps off) gives them a wider halo, the brake lights the tail lamps fully and the high
+     * stop lamp, the daytime lamps shine low in the bumper (the owner, 19 Dec 2026: the lamps on the car's image; lamps
+     * 6 and 7 are of light alone, the model has no pieces for them).
+     */
+    @Volatile var lamps: CarSignals.Lamps? = null
+    private var highNow = false; private var brakeNow = false
     /** How fast the car goes, km/h, backwards negative; 0 when it stands or nothing is known: the wheels roll by it. */
     @Volatile var rollKmh = 0f
     private var spin = 0f              // degrees the wheels have rolled forwards, kept within one turn
@@ -344,7 +356,15 @@ class Scene3D(private val pack: Pack) {
             out[2] = if (on && (ind and 5) != 0) 1f else 0f          // 1 = right, 4 = both
         }
         val lv = pack.lampLevels
-        if (lights) { out[3] = lv.getOrElse(3) { 1f }; out[4] = lv.getOrElse(4) { 0.7f } }
+        val l = lamps
+        highNow = l?.high == true; brakeNow = l?.brake == true
+        if (l == null) { if (lights) { out[3] = lv.getOrElse(3) { 1f }; out[4] = lv.getOrElse(4) { 0.7f } } }
+        else {
+            out[3] = if (l.high || l.head) lv.getOrElse(3) { 1f } else if (l.park) PARK_FRONT else 0f
+            out[4] = if (l.brake) 1f else if (l.park || l.head) lv.getOrElse(4) { 0.7f } else 0f
+            if (l.brake) out[6] = 1f
+            if (l.drl) out[7] = 1f
+        }
         if (reverse) out[5] = lv.getOrElse(5) { 1f }
     }
     private val lit = FloatArray(8)
@@ -481,7 +501,7 @@ class Scene3D(private val pack: Pack) {
     fun birdGlows(x: Int, y: Int, w: Int, h: Int) {
         // The indicators and the reversing lamps (in reverse the right part shows the rear camera, so this is the only
         // place the model's reversing lamps can be seen). Head and tail lamps would only blot the small car.
-        if ((!anyLit(2) && lit[5] <= 0f) || pack.carGlows.size < 6 || pGlow == 0) return
+        if ((!anyLit(2) && lit[5] <= 0f && !brakeNow) || pack.carGlows.size < 6 || pGlow == 0) return
         topMatrix(1f)
         GLES20.glViewport(x, y, w, h)
         GLES20.glEnable(GLES20.GL_SCISSOR_TEST); GLES20.glScissor(x, y, w, h)
@@ -495,8 +515,9 @@ class Scene3D(private val pack: Pack) {
         val g = pack.carGlows
         for (k in 0 until g.size / 6) {
             val id = g[k * 6].toInt()
-            val l = if (id == 1 || id == 2) lit[id] else if (id == 5) lit[5] * 0.8f else 0f
-            if (l <= 0f) continue
+            // (and the brake: the tail lamps and the high stop lamp, on the small car too)
+            val l = if (id == 1 || id == 2) lit[id] else if (id == 5) lit[5] * 0.8f else if ((id == 4 || id == 6) && brakeNow) 0.8f else 0f
+            if (l <= 0f || id * 3 + 2 >= pack.lampColours.size) continue
             GLES20.glUniform3f(u(pGlow, "uCol"), pack.lampColours[id * 3], pack.lampColours[id * 3 + 1], pack.lampColours[id * 3 + 2])
             at[0] = g[k * 6 + 1]; at[1] = g[k * 6 + 2]; at[2] = g[k * 6 + 3]; at[3] = 1f
             val part = g[k * 6 + 4].toInt()
@@ -622,7 +643,7 @@ class Scene3D(private val pack: Pack) {
         // the car
         var blending = drawCar(mvp, eye[0], eye[1], eye[2], true)
         // the lit lamps' halos: light added on top, hidden where the car stands in front of the lamp
-        if (anyLit(5) && pack.carGlows.size >= 6) {
+        if (anyLit(7) && pack.carGlows.size >= 6) {
             GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE); GLES20.glDepthMask(false)
             GLES20.glUseProgram(pGlow)
             GLES20.glUniformMatrix4fv(u(pGlow, "uMvp"), 1, false, mvp, 0)
@@ -649,7 +670,7 @@ class Scene3D(private val pack: Pack) {
                 val ux = ey * rz; val uy = ez * rx - ex * rz; val uz = -ey * rx     // to-the-eye x right
                 GLES20.glUniform3f(u(pGlow, "uAt"), at[0] + ex * 100f, at[1] + ey * 100f, at[2] + ez * 100f)
                 GLES20.glUniform3f(u(pGlow, "uRight"), rx, 0f, rz); GLES20.glUniform3f(u(pGlow, "uUp"), ux, uy, uz)
-                GLES20.glUniform1f(u(pGlow, "uHalfMm"), g[k * 6 + 5])
+                GLES20.glUniform1f(u(pGlow, "uHalfMm"), g[k * 6 + 5] * (if (id == 3 && highNow) HIGH_WIDER else 1f))
                 GLES20.glUniform1f(u(pGlow, "uLit"), l)
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             }

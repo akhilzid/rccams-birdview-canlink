@@ -271,7 +271,7 @@ class MainActivity : Activity() {
 
     private fun carData(c: Car, s: LinkService) {
         tile("Speed", "%.0f".format(Cluster.kmh(c)), "km/h")
-        tile("Gear", c.selector?.toString(), when { c.reverseEngaged == true -> "reverse engaged"; c.driveEngaged == true -> "drive engaged"; c.ready == true -> "ready"; else -> "" }, Cluster.BLUE)
+        tile("Gear", c.selector?.toString(), when { c.gearEngaged == 'R' || c.reverseEngaged == true -> "reverse engaged"; c.gearEngaged == 'D' || (c.gearEngaged == null && c.driveEngaged == true) -> "drive engaged"; c.ready == true -> "ready"; else -> "" }, Cluster.BLUE)
         tile("Pedal", c.pedal?.let { "%.0f %%".format(it / 2f) }, "", Cluster.AMBER)
         tile("Torque", c.torque?.let { "%+d".format(it) }, c.torque?.let { "about %+.1f kN".format(it * 1.9 / 1000) } ?: "")
         tile("Steering", c.steeringRaw?.let { "%.0f°".format(it / 10f) })
@@ -297,7 +297,8 @@ class MainActivity : Activity() {
     private fun everyValue(c: Car) = buildString {
         fun line(name: String, v: Any?) { append(name.padEnd(18)).append(v?.toString() ?: "–").append('\n') }
         line("doors", c.doors?.let { Alert.text(it) ?: "all shut" }); line("locked", yes(c.locked))
-        line("selector", c.selector); line("reverse engaged", yes(c.reverseEngaged)); line("drive engaged", yes(c.driveEngaged))
+        line("selector", c.selector); line("reverse engaged", yes(c.reverseEngaged)); line("drive engaged", yes(c.driveEngaged)); line("gear engaged", c.gearEngaged)
+        line("charging lid", c.lidOpen?.let { if (it) "open" else "not seen open" }); line("charging gun", c.gunIn?.let { if (it) "in" else "out" }); line("charging", if (c.chargeState == null) null else if (c.charging) "yes" else "no"); line("time to full", c.chargeLeftMin?.let { "%d:%02d".format(it / 60, it % 60) })
         line("handbrake", yes(c.handbrake)); line("brake pedal", yes(c.brake)); line("brake pressure", c.brakePressure)
         line("lights (park)", yes(c.lights)); line("headlamps", yes(c.headlamps)); line("lit by AUTO", yes(c.lampsByAuto)); line("high beam", yes(c.highBeam)); line("daytime lamps", yes(c.drlOn))
         line("indicators", c.indicators?.let { when (it) { 0x10 -> "right"; 0x80 -> "left"; 0x90 -> "hazard"; else -> "off" } })
@@ -308,7 +309,7 @@ class MainActivity : Activity() {
         line("range", c.rangeKm?.let { "$it km" }); line("pack", c.packVolts?.let { "%.1f V".format(it) }); line("battery temp.", c.batteryC?.let { "$it °C" })
         line("pedal", c.pedal?.let { "%.0f %% ($it of 200)".format(it / 2f) }); line("torque", c.torque)
         line("drawn / back", "${c.drawnRaw ?: "–"} / ${c.regenRaw ?: "–"}"); line("A/C", c.acRunning?.let { if (it) "running, load ${c.acLoadRaw}" else "off" })
-        line("cabin / evap.", "${c.cabinC ?: "–"} / ${c.evaporatorC ?: "–"}"); line("motor temp.", c.motorTempRaw)
+        line("cabin / evap.", "${c.cabinC ?: "–"} / ${c.evaporatorC ?: "–"}"); line("A/C side temp. (raw)", c.acSideRaw)
         line("outside", c.outsideC); line("odometer", c.odometerKm?.let { "$it km" }); line("trip (metres)", c.tripMetres)
         line("Wh/km A / B", if (c.whPerKmA != null) "${c.whPerKmA} / ${c.whPerKmB}" else null); line("car's clock", c.carClock); line("vertical", c.verticalMg)
         line("climate", c.climate?.text())

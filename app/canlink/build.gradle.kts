@@ -14,8 +14,8 @@ android {
         applicationId = "com.rcc.canlink"
         minSdk = 28          // the Tiago EV's stereo is Android 9
         targetSdk = 28
-        versionCode = 72
-        versionName = "0.26.0"
+        versionCode = 82
+        versionName = "0.32.0"
     }
     // The same key as the bird view app (Android's public platform test key, which this stereo is signed with):
     // as a system app it may keep the stereo's own car service off the adapter's serial line.

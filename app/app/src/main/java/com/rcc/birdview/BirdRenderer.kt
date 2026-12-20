@@ -90,6 +90,12 @@ class BirdRenderer(private val pack: Pack?, private val recorder: Recorder?, pri
     @Volatile var foldSure = false; private set
     @Volatile var foldScore = Float.NaN
     private var watch: FoldWatch? = null
+    // The charging socket's lid, by the left mirror camera (LidWatch): looked at once a second while the mirrors are
+    // out and at rest; open or shut once three looks in a row agree. null: not known (mirrors folded, not this car).
+    private var lidWatch: LidWatch? = null; private var sinceLid = 0; private var lidRun = 0
+    @Volatile var lidOpen: Boolean? = null; private set
+    private var lidLogged = Float.NaN
+    @Volatile var lidAt = 0L; private set               // when the lid was last looked at
     private var tBirdMapF = 0; private var tBirdWF = 0; private var tBirdCarF = 0
     private var sinceWatch = 0; private var foldRun = 0
     /** The fold motors' wires (MirrorWires), when the stereo has them; their word is taken at once. */
@@ -122,9 +128,9 @@ class BirdRenderer(private val pack: Pack?, private val recorder: Recorder?, pri
      */
     @Volatile var freezeSwing = true
     private var pFrozen = 0; private var tFrozen = 0; private var frozenW = 0; private var frozenH = 0
+    private var pSlid = 0; private var slidLook = -1; private var slidTold = false; private val slidRel = FloatArray(4)      // the look shown moved with the car while the mirrors swing (-1: none, the still picture)
     private var freezeUntil = 0L; private var freezeGrab = false
     private var pendingFold: Boolean? = null; private var pendingKeep = false      // a fold told by the wire, taken up one picture later
-    private var arrivedNoted = false                                              // this swing's arrival by the picture is logged
     private var screenAt = 0L                                                    // when the screen was last drawn
     private var tBirdMap = 0; private var tBirdW = 0; private var tBirdCar = 0; private var tBirdTyre = 0
     /**
@@ -168,6 +174,40 @@ class BirdRenderer(private val pack: Pack?, private val recorder: Recorder?, pri
             float g = dot(texture2D(uFrozen, uRect.xy + vUV * uRect.zw).rgb, vec3(0.299, 0.587, 0.114));
             float k = 1.0;
             if (uMask > 0.5) { vec2 t = vec2(vUV.x, 1.0 - vUV.y); k = max(sideShare(texture2D(uWa, t)), sideShare(texture2D(uWb, t))); }
+            gl_FragColor = vec4(g, g, g, k);
+        }
+    """
+    // The bird view's part while the mirrors swing and the wheels say how the car moves (the owner, 20 Dec 2026: "what
+    // if we move the frozen frame along with the underfill instead of freezing it"): for the side cameras' ground, the
+    // look at the ground from just before the swing (GroundFill.glimpse), read where each point lay in it (uRel: cos
+    // and sin of the car's turn since, mm come forward and to the right). Without its colour, as the still picture.
+    // What the look does not hold: the ground memory if it has it (the blind strip beside the car), else a plain
+    // dark grey (ground that has come into the picture since).
+    private val fsSlid = head + """
+        uniform sampler2D uLook; uniform lowp sampler2D uWa; uniform lowp sampler2D uWb; uniform vec4 uRel; uniform vec3 uExt;
+        uniform sampler2D uGround; uniform vec4 uPose; uniform float uHalf; uniform float uFill;
+        float side(float i) { return (1.0 - min(abs(i - 1.0), 1.0)) + (1.0 - min(abs(i - 3.0), 1.0)); }
+        float sideShare(vec4 w) {
+            if (w.a <= 0.5) return 0.0;
+            float a = floor(w.g * 3.0 + 0.5); float b = floor(w.b * 3.0 + 0.5);
+            return w.r * side(a) + (1.0 - w.r) * side(b);
+        }
+        void main() {
+            vec2 t = vec2(vUV.x, 1.0 - vUV.y);
+            float k = max(sideShare(texture2D(uWa, t)), sideShare(texture2D(uWb, t)));
+            if (k <= 0.0) discard;
+            float x = uExt.x - t.y * (uExt.x + uExt.y); float z = t.x * 2.0 * uExt.z - uExt.z;
+            float x1 = uRel.x * x - uRel.y * z + uRel.z; float z1 = uRel.y * x + uRel.x * z + uRel.w;
+            vec2 q = vec2((z1 + uExt.z) / (2.0 * uExt.z), (uExt.x - x1) / (uExt.x + uExt.y));
+            vec3 c = vec3(0.15);
+            vec4 l = (q.x < 0.0 || q.y < 0.0 || q.x > 1.0 || q.y > 1.0) ? vec4(0.0) : texture2D(uLook, q);
+            if (l.a >= 0.5) c = clamp((l.rgb - vec3(0.17) * (1.0 - l.a)) / l.a, 0.0, 1.0);
+            else if (uFill > 0.5) {
+                vec2 st = vec2(uPose.w * x + uPose.z * z + uPose.y, uPose.z * x - uPose.w * z + uPose.x) / (2.0 * uHalf) + 0.5;
+                vec4 was = texture2D(uGround, st);
+                if (was.a > 0.4) c = was.rgb;
+            }
+            float g = dot(c, vec3(0.299, 0.587, 0.114));
             gl_FragColor = vec4(g, g, g, k);
         }
     """
@@ -286,6 +326,7 @@ class BirdRenderer(private val pack: Pack?, private val recorder: Recorder?, pri
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         pRaw = program(fsRaw)
         pFrozen = program(fsFrozen); tFrozen = 0; freezeUntil = 0L; freezeGrab = false
+        pSlid = program(fsSlid); slidLook = -1
         pMotion = program(fsMotion)
         GLES20.glGenTextures(1, motionTex, 0); GLES20.glGenFramebuffers(1, motionFbo, 0); GLES20.glGenBuffers(1, motionPbo, 0)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE5)
@@ -314,6 +355,9 @@ class BirdRenderer(private val pack: Pack?, private val recorder: Recorder?, pri
                 pack.foldBirdCar?.let { tBirdCarF = table(pack.birdW, pack.birdH, GLES20.GL_RGBA, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, it) }      // the car drawn with its mirrors folded
                 tBirdWF = table(pack.birdW, pack.birdH, GLES20.GL_RGBA, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pack.foldBirdW!!)
                 watch = FoldWatch(pack).also { it.create() }
+                // (the lid's place in the picture is this car's own: only with its calibration)
+                lidWatch = if (pack.info.optString("calibration") == "pm_v4.json") LidWatch().also { it.create() } else null
+                lidOpen = null; lidRun = 0
                 for ((n, v) in pack.foldViews) tView["fold_$n"] = table(v.width, v.height, GLES30.GL_RG32F, GLES30.GL_RG, GLES20.GL_FLOAT, v.map)
             } catch (e: Throwable) { L.e("folded mirrors not set up", e); tBirdMapF = 0 }
             for ((n, v) in pack.views) tView[n] = table(v.width, v.height, GLES30.GL_RG32F, GLES30.GL_RG, GLES20.GL_FLOAT, v.map)
@@ -370,7 +414,11 @@ class BirdRenderer(private val pack: Pack?, private val recorder: Recorder?, pri
         if (got && evenOut && meter != null && !raw && ++sinceMeasure >= 12) { sinceMeasure = 0; try { meter.measure(oes, texM, active) } catch (e: Throwable) { L.e("brightness evening", e); evenOut = false } }
 
         if (got && pack != null && tBirdMapF != 0) try { watchMirrors() } catch (e: Throwable) { L.e("mirror watch", e); watch = null }
+        if (got && lidWatch != null && ++sinceLid >= 25) { sinceLid = 0; try { watchLid() } catch (e: Throwable) { L.e("lid watch", e); lidWatch = null; lidOpen = null } }
         if (got && fillOn && fill != null && pack != null && !raw) try { fill.keepLit = fillLit; fill.step(oes, texM, active, gain, if (folded) tBirdMapF else tBirdMap, if (folded) tBirdWF else tBirdW, if (folded) 0 else tBirdTyre, tyre, st.timestamp) } catch (e: Throwable) { L.e("ground memory", e); fillOn = false }
+        // a look at the ground beside the car put by while the mirrors are out, known to be out and at rest: for the fold (GroundFill.fillBeside)
+        if (got && fillOn && fill != null && pack != null && !raw && tBirdWF != 0 && foldSure && foldMode == 0 && swung && pendingFold == null && wires != null)
+            try { fill.glimpse(oes, texM, active, gain, if (folded) tBirdMapF else tBirdMap, if (folded) tBirdWF else tBirdW, if (folded) 0 else tBirdTyre, tyre, folded) } catch (e: Throwable) { L.e("ground memory, the look beside the car", e) }
         // the car has come to rest after moving: the ground memory is kept now, since the stereo ends this app at ignition-off without asking
         fill?.let { f -> if (f.restSave) { f.restSave = false; val file = fillFile; if (file != null && keepFill && fillOn && !raw) f.save(file, pack?.info?.optString("calibration") ?: "", background = true) } }
         if (got) drawn++
@@ -387,12 +435,28 @@ class BirdRenderer(private val pack: Pack?, private val recorder: Recorder?, pri
     /**
      * Folded or out? The fold motors' wires (MirrorWires) are taken at once when they speak: at the start of a fold or
      * unfold, and as they last said when the app starts. While the wheels move the ground memory it is kept through
-     * the swing (nothing painted for its 3 s); else 3 s after a fold or unfold began it starts afresh.
+     * the swing (only the front and rear cameras paint for its 3 s); else 3 s after a fold or unfold began it starts afresh.
      * Four times a second the pairs of points are read (FoldWatch). The state changes only when four readings in a row
      * say the same and say it clearly (over 0.085: folded; under 0.04: out); in between, and in the dark, it stays.
      * Once the wires have spoken the picture needs twelve readings (3 s) to overrule them (a missed pulse), and is not
      * heard in those 3 s. A fixed choice in the settings overrules both.
      */
+    private fun watchLid() {
+        val w = lidWatch ?: return
+        // only with the mirrors out, known to be, and at rest: folded or swinging the camera looks elsewhere
+        if (folded || !foldSure || !swung || foldMode == 2) { if (lidOpen != null) { lidOpen = null; lidRun = 0 }; return }
+        val seen = w.measure(oes, texM) ?: return
+        lidAt = SystemClock.elapsedRealtime()
+        // (the reading itself, whenever it has moved by a fifth: to see how near the rule's limits it runs on the road)
+        if (lidLogged.isNaN() || Math.abs(w.patch - lidLogged) >= 0.2f) { lidLogged = w.patch; L.i("charging lid: its place reads %.0f %% blue, the ring round it %.0f %%".format(w.patch * 100, w.ring * 100)) }
+        lidRun = if (seen) (if (lidRun > 0) lidRun + 1 else 1) else (if (lidRun < 0) lidRun - 1 else -1)
+        val now = if (lidRun >= 3) true else if (lidRun <= -3) false else lidOpen
+        if (now != lidOpen) {
+            lidOpen = now
+            L.i("charging lid: " + (if (now == true) "open" else "not seen open") + " (the left mirror camera: %.0f %% of its place is the car's blue, %.0f %% of the ring round it)".format(w.patch * 100, w.ring * 100))
+        }
+    }
+
     private fun watchMirrors() {
         // a fold the wire told at the picture before: the screen has been kept by now (or is not on show), so it is taken up
         pendingFold?.let { f -> pendingFold = null; if (f != folded) setFolded(f, "by the wire", pendingKeep) }
@@ -404,17 +468,28 @@ class BirdRenderer(private val pack: Pack?, private val recorder: Recorder?, pri
         if (mw != null) {
             if (wireFirst) { wireFirst = false; wireSeq = mw.seq; wireStop = mw.stopSeq; swung = true; if (mw.said != 0 && (mw.said > 0) != folded) setFolded(mw.said > 0, "as the wires last said") }
             if (mw.seq != wireSeq) {
-                wireSeq = mw.seq; foldRun = 0; wireAt = SystemClock.elapsedRealtime(); swung = false; arrivedNoted = false
+                val wasSure = foldSure && swung
+                wireSeq = mw.seq; foldRun = 0; wireAt = SystemClock.elapsedRealtime(); swung = false
                 val f = mw.said > 0
-                // with the wheels moving the memory it is kept through the swing: nothing is painted for its 3 s
+                // with the wheels moving the memory it is kept through the swing: for its 3 s only the front and rear cameras paint
                 val g = fill; keepThrough = g != null && g.byWheels
-                if (keepThrough) g!!.holdUntil = wireAt + SWING_MS
+                if (keepThrough) g!!.swing(wireAt + SWING_MS, wireAt - GroundFill.GLIMPSE_LEAD_MS)
+                // The strip beside the car that the folded cameras will not see: what the cameras showed of it just
+                // before the mirrors moved goes into the memory where that is empty (the owner's idea, 20 Dec 2026).
+                // Only from mirrors known to be out, and only while the wheels say where the car is.
+                if (f && !folded && wasSure && keepThrough && fillOn) try {
+                    val old = g!!.fillBeside(wireAt - GroundFill.GLIMPSE_LEAD_MS, tBirdWF)
+                    L.i(if (old >= 0) "mirrors: the ground beside the car as it was seen ${old + GroundFill.GLIMPSE_LEAD_MS} ms before the wire is kept for the folded view's blind strip" else "mirrors: no look at the ground beside the car from before the fold (none taken in the last 3 s)")
+                } catch (e: Throwable) { L.e("ground memory, beside the car", e) }
                 // With the screen on show it is first kept as it is (drawScreen, this same turn) and the fold taken up at the
                 // next picture. Kept at every word of a wire, also when the mirrors are already taken as what it says
                 // (the picture had put a stale state right, or the motor is run against its stop): a live wire means
                 // the mirrors are most likely moving.
                 val keepScreen = freezeSwing && pFrozen != 0 && SystemClock.elapsedRealtime() - screenAt < 500
                 if (keepScreen) freezeGrab = true
+                // ... and the bird view's side ground is shown from the look taken just before, moved with the car
+                slidLook = if (keepScreen && wasSure && keepThrough && fillOn && pSlid != 0) g!!.lookBefore(wireAt - GroundFill.GLIMPSE_LEAD_MS, folded) else -1
+                slidTold = false
                 if (f != folded) { if (keepScreen) { pendingFold = f; pendingKeep = keepThrough } else setFolded(f, "by the wire", keepThrough) }
             }
             // The motor runs 2-3 s, but the stereo holds its input on about 5 s longer (it bridges an indicator's
@@ -427,20 +502,11 @@ class BirdRenderer(private val pack: Pack?, private val recorder: Recorder?, pri
             wireStop = mw.stopSeq
         }
         val wired = mw != null && mw.said != 0
-        if (!swung) {
-            // The picture is not heard while the mirrors swing; it is only read, to note once per swing when it first
-            // shows the mirrors where they are going (for setting FREEZE_MS by measurement).
-            val w0 = watch
-            if (w0 != null && !arrivedNoted && pendingFold == null && ++sinceWatch >= 3) {
-                sinceWatch = 0
-                val s = try { w0.measure(oes, texM) } catch (_: Throwable) { Float.NaN }
-                if (!s.isNaN() && ((folded && s > 0.085f) || (!folded && s < 0.04f))) {
-                    arrivedNoted = true
-                    L.i("mirrors: the picture first reads them as %s %.1f s after the wire (%.2f)".format(if (folded) "folded" else "out", (SystemClock.elapsedRealtime() - wireAt) / 1000f, s))
-                }
-            }
-            return
-        }
+        // The picture is not heard while the mirrors swing. (0.45.2-0.46.0 logged when its reading first reached the
+        // mark of where the mirrors were going, to set the still picture's time by it: no measure, the reading lags.
+        // It said "folded" 2.2-2.6 s after the wire and "out" after 0.5-0.9 s, while the side pictures themselves
+        // moved for 1.6-1.9 s both ways, measured on a recording of ten swings, 19 Dec 2026.)
+        if (!swung) return
         val w = watch ?: return
         if (++sinceWatch < 6) return
         sinceWatch = 0
@@ -462,7 +528,7 @@ class BirdRenderer(private val pack: Pack?, private val recorder: Recorder?, pri
         meter?.folded = f
         for (k in gain.indices) gain[k] = 1f               // the overlaps are other ground now: the evening starts afresh
         if (keepMemory) fill?.switchFolded(f) else fill?.useFolded(f)
-        L.i("mirrors: " + (if (f) "folded" else "out") + ", $why" + (if (!fillOn) "" else if (keepMemory) "; the ground memory is kept, nothing painted while they swing" else "; the ground memory starts afresh"))
+        L.i("mirrors: " + (if (f) "folded" else "out") + ", $why" + (if (!fillOn) "" else if (keepMemory) "; the ground memory is kept, only the front and rear cameras paint while they swing" else "; the ground memory starts afresh"))
     }
 
     /** A view's table: for a side view with the mirrors folded, the one that looks back along the car's side. */
@@ -577,16 +643,35 @@ class BirdRenderer(private val pack: Pack?, private val recorder: Recorder?, pri
                 }
                 if (now < freezeUntil && tFrozen != 0 && frozenW == sw && frozenH == sh) {
                     GLES20.glDisable(GLES20.GL_DEPTH_TEST); GLES20.glDisable(GLES20.GL_BLEND); GLES20.glDisable(GLES20.GL_CULL_FACE)
-                    use(pFrozen, 1f)
-                    bind(pFrozen, "uFrozen", 6, tFrozen)
                     // the bird view: only the mirror cameras' ground stands still (the owner, 19 Dec 2026, of the first
                     // build, which kept the whole bird view: "whole birdview or just the cameras in the mirror?")
-                    bind(pFrozen, "uWa", 2, tBirdW); bind(pFrozen, "uWb", 3, if (tBirdWF != 0) tBirdWF else tBirdW)
-                    GLES20.glUniform1f(GLES20.glGetUniformLocation(pFrozen, "uMask"), 1f)
+                    val g = fill
+                    val slid = slidLook >= 0 && g != null && fillOn && g.sinceLook(slidLook, slidRel)
+                    if (slidLook >= 0 && !slid) { slidLook = -1; L.i("mirrors: the car's place is no longer known: the still picture for the rest of the swing") }
+                    if (slid && !slidTold) { slidTold = true; L.i("mirrors: the side cameras' ground is shown as it was just before, moved with the car, while they swing") }
                     GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
                     GLES20.glViewport(0, 0, split, sh)
-                    GLES20.glUniform4f(GLES20.glGetUniformLocation(pFrozen, "uRect"), 0f, 0f, split / sw.toFloat(), 1f)
-                    GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                    if (slid) {
+                        // ... or rather moves with the car, by the wheels, as the ground memory does
+                        use(pSlid, 1f)
+                        bind(pSlid, "uLook", 6, g!!.lookTexture(slidLook))
+                        bind(pSlid, "uWa", 2, tBirdW); bind(pSlid, "uWb", 3, if (tBirdWF != 0) tBirdWF else tBirdW)
+                        bind(pSlid, "uGround", 4, g.texture)
+                        GLES20.glUniform4fv(GLES20.glGetUniformLocation(pSlid, "uRel"), 1, slidRel, 0)
+                        GLES20.glUniform4fv(GLES20.glGetUniformLocation(pSlid, "uPose"), 1, g.pose, 0)
+                        GLES20.glUniform3f(GLES20.glGetUniformLocation(pSlid, "uExt"), pack.ext[0].toFloat(), pack.ext[1].toFloat(), pack.ext[2].toFloat())
+                        GLES20.glUniform1f(GLES20.glGetUniformLocation(pSlid, "uHalf"), g.half)
+                        GLES20.glUniform1f(GLES20.glGetUniformLocation(pSlid, "uFill"), if (g.ready) 1f else 0f)
+                        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                    }
+                    use(pFrozen, 1f)
+                    bind(pFrozen, "uFrozen", 6, tFrozen)
+                    bind(pFrozen, "uWa", 2, tBirdW); bind(pFrozen, "uWb", 3, if (tBirdWF != 0) tBirdWF else tBirdW)
+                    if (!slid) {
+                        GLES20.glUniform1f(GLES20.glGetUniformLocation(pFrozen, "uMask"), 1f)
+                        GLES20.glUniform4f(GLES20.glGetUniformLocation(pFrozen, "uRect"), 0f, 0f, split / sw.toFloat(), 1f)
+                        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                    }
                     GLES20.glDisable(GLES20.GL_BLEND)
                     if (frozenParts == 2) {          // the 3D view or a side view on the right: all of it
                         GLES20.glUniform1f(GLES20.glGetUniformLocation(pFrozen, "uMask"), 0f)

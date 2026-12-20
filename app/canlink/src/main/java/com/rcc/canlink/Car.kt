@@ -18,6 +18,8 @@ class Car {
     var lights: Boolean? = null            // 2D2 byte 1 bit 0 (confirmed; the adapter's own "lights" flag is the same bit)
     /** The mirrors are folded: not from the car's bus (it says nothing of them) but the bird view's word, kept here by LinkService; null: not known. */
     @Volatile var mirrorsFolded: Boolean? = null
+    /** The charging socket's lid is open: the bird view's word too (its left mirror camera sees the lid; the car has no switch on it), kept here by LinkService; null: not known. */
+    @Volatile var lidOpen: Boolean? = null
     var leftLitAt = 0L; var rightLitAt = 0L      // when the left / right indicator's bit last came on (CarLamps.steadyMs)
     var indicators: Int? = null            // 2D2 byte 1: 0x10 right, 0x80 left, both = hazard (read from the adapter's program)
     var selector: Char? = null             // 286 byte 4: 8 R, 1 N, 2 D, 7 S (confirmed)
@@ -59,6 +61,30 @@ class Car {
      * only told when it has moved by two.
      */
     var chargeRaw: Int? = null
+    /** 245 byte 3: 02 while charging from an AC charger ("slow charging" in the car's app), 00 with the charge stopped, 80 while driving (20 Dec 2026). A fast charger has not been seen. */
+    var chargeState: Int? = null
+    // (bit 1 alone: the byte read 02 on the morning's charge and 82 on the afternoon's, 20 Dec 2026; bit 7 was also
+    // on, by itself, through the morning's drive and not the afternoon's: not known what it tells)
+    val charging: Boolean get() = (chargeState ?: 0) and 0x02 != 0
+    /** Minutes of charging left (245 bytes 1-2: hours = byte 1 >> 3, quarter minutes in the 11 bits below; confirmed against the cluster and the app, 4:00 down to 1:15), null while not charging. */
+    var chargeLeftMin: Int? = null
+    private var leftTold: Int? = null; private var leftAt = 0L       // the car's own figure as last told, and when it last changed
+    /** The charging gun is in the car's socket: 244 byte 1's upper half reads 5, with the car not ready to drive, for 1.5 s (the second and third are for safety only). */
+    var gunIn: Boolean? = null
+    /** When a start was last refused because the charging gun is in (CarLamps.steadyMs; 0: never). */
+    @Volatile var startRefusedAt = 0L
+    private var driveBit: Boolean? = null
+    /** The car takes power back (244 byte 1's upper half reads 4). */
+    var takingBack: Boolean? = null
+    private var chargeMode: Boolean? = null; private var plugSince = 0L
+    private fun plug() {
+        val mode = chargeMode ?: return
+        val now = CarLamps.steadyMs()
+        if (mode && ready == false) {
+            if (plugSince == 0L) plugSince = now
+            if (now - plugSince >= PLUG_MS) set("gunIn", gunIn, true) { gunIn = it }
+        } else { plugSince = 0L; set("gunIn", gunIn, false) { gunIn = it } }
+    }
     private var chargeTold: Int? = null
     val chargePercent: Float? get() = chargeRaw?.let { chargePercentOf(it) }
     /**
@@ -90,7 +116,19 @@ class Car {
     var acLoadRaw: Int? = null             // 248 (byte 4 << 4 | byte 5 >> 4): the A/C compressor's power, roughly 5 W a step (10 not ruled out)
     var cabinC: Float? = null              // 2CB byte 0 / 2 - 40: cabin temperature? (fell with the A/C on, rose with it off)
     var evaporatorC: Float? = null         // 2CB byte 4 / 2 - 40: evaporator? (8.5 °C with the compressor running, ~29.5 off)
-    var motorTempRaw: Int? = null          // 2D4 byte 6: motor or coolant temperature? 52-59, rises driving, falls standing; unit unknown
+    /**
+     * 2D4 byte 6: a temperature on the A/C's side, not identified. Taken for the motor's or the coolant's until
+     * 19 Dec 2026 ("rises driving, falls standing"); over all the recordings it follows the A/C, not the drive:
+     * standing with the A/C off 66-68, down to 53 within three minutes of the A/C starting; its nearest twin on the
+     * bus is the evaporator (2CB byte 4).
+     */
+    var acSideRaw: Int? = null
+    /**
+     * 269 byte 4: the gear really engaged, 'N' (00), 'D' (04) or 'R' (0C); '?' for any other value (S was never
+     * selected in the recordings). Found 19 Dec 2026 by comparing all the recordings with the selector: the same but
+     * for 13 s of two hours, at the changes. Not tried on purpose; the reversing view still goes by `reverseEngaged`.
+     */
+    var gearEngaged: Char? = null
     /**
      * The low beam: 2E2 byte 0 bit 7, lit by the knob's AUTO position or by hand. Until 0.25.0 this was read from 2D0
      * byte 3 bit 7, which is set only while AUTO has lit the lamps (the owner, 19 Dec 2026: "we actually detected the
@@ -108,7 +146,7 @@ class Car {
     val highBeam get() = highBeamAsked == true || highBeamLit == true
     var rearDemist: Boolean? = null        // 2D2 byte 1 bit 1
     var standstill: Boolean? = null        // 295 byte 4 bit 7: on below about 1 km/h, off above about 3
-    var driveEngaged: Boolean? = null      // 244 byte 0 bit 6: on in D or R (a short pulse when the car is switched on)
+    var driveEngaged: Boolean? = null      // 244 byte 0 bit 6 while ready (byte 1 bit 5): on in D or R
     /** 2B7 (byte 4 << 2 | byte 5 >> 6): the range left in km, as the cluster shows it (32 = 32 on 18 Dec 2026; found as a candidate in the night's catalogue). */
     var rangeKm: Int? = null
     var carClock: String? = null           // 3C0: the car's own clock, "HH:MM:SS dd/mm" (fits real time within about 1 s)
@@ -252,12 +290,21 @@ class Car {
             }
             0x2E2 -> if (d.size >= 1) set("headlamps", headlamps, u(d, 0) and 0x80 != 0) { headlamps = it }
             0x113 -> if (d.size >= 4) torque = ((u(d, 2) shl 8) or u(d, 3)) - 32768
+            // 111 byte 0 bit 5: on while the charging gun is in; it went off for 3 s each time the key was pushed to
+            // start with the gun in (the cluster then says to unplug the charger; twice on 20 Dec 2026, matched by
+            // their times only). After the gun is pulled it flickers too: only counted while the gun is in.
+            0x111 -> if (d.size >= 1) {
+                val on = u(d, 0) and 0x20 != 0
+                if (gunIn == true && driveBit == true && !on) { startRefusedAt = CarLamps.steadyMs(); onChange?.invoke("startRefused") }
+                driveBit = on
+            }
             0x248 -> if (d.size >= 6) { drawnRaw = (u(d, 0) shl 4) or (u(d, 1) shr 4); acLoadRaw = (u(d, 4) shl 4) or (u(d, 5) shr 4) }
             0x2CB -> if (d.size >= 5) {
                 set("cabinC", cabinC, u(d, 0) / 2f - 40f) { cabinC = it }
                 set("evaporatorC", evaporatorC, u(d, 4) / 2f - 40f) { evaporatorC = it }
             }
-            0x2D4 -> if (d.size >= 7) set("motorTempRaw", motorTempRaw, u(d, 6)) { motorTempRaw = it }
+            0x2D4 -> if (d.size >= 7) set("acSideRaw", acSideRaw, u(d, 6)) { acSideRaw = it }
+            0x269 -> if (d.size >= 5) set("gearEngaged", gearEngaged, when (u(d, 4)) { 0x00 -> 'N'; 0x04 -> 'D'; 0x0C -> 'R'; else -> '?' }) { gearEngaged = it }
             0x295 -> if (d.size >= 5) set("standstill", standstill, u(d, 4) and 0x80 != 0) { standstill = it }
             0x3C0 -> if (d.size >= 6) {
                 val sec = ((u(d, 1) and 7) shl 3) or (u(d, 2) shr 5); val min = ((u(d, 2) and 0x1F) shl 1) or (u(d, 3) shr 7)
@@ -273,7 +320,16 @@ class Car {
             }
             0x244 -> if (d.size >= 6) {
                 set("brakePressure", brakePressure, (u(d, 4) shl 8) or u(d, 5)) { brakePressure = it }
-                set("driveEngaged", driveEngaged, u(d, 0) and 0x40 != 0) { driveEngaged = it }
+                // Bytes 0-1, as recorded on 20 Dec 2026: 40 30 driving, 00 30 ready and not driving, 40 40 taking power
+                // back on a drive, 20 50 with the charging gun in (seen pulled and put back; also with the charge stopped
+                // at the charger and after its lock was released), 60 00 / 40 00 with the key at ACC and the gun out.
+                // So byte 1's upper half is the drive's state: 3 ready, 4 taking power back, 5 the gun in, 0 off.
+                // (0.31.0 took byte 1 bit 6 alone for the gun: it then showed on the home's car at every lift of the
+                // pedal. The owner doubted that the two were one signal: they are not.)
+                set("driveEngaged", driveEngaged, u(d, 0) and 0x40 != 0 && u(d, 1) and 0x20 != 0) { driveEngaged = it }
+                set("takingBack", takingBack, u(d, 1) shr 4 == 4) { takingBack = it }
+                chargeMode = u(d, 1) shr 4 == 5
+                plug()
                 set("acRunning", acRunning, u(d, 2) and 0x80 != 0) { acRunning = it }
             }
             0x286 -> if (d.size >= 5) set("selector", selector, when (u(d, 4)) { 8 -> 'R'; 1 -> 'N'; 2 -> 'D'; 7 -> 'S'; else -> '?' }) { selector = it }
@@ -316,8 +372,27 @@ class Car {
                 regenRaw = (u(d, 3) shl 2) or (u(d, 4) shr 6)
             }
             0x245 -> if (d.size >= 6) {
-                val r = u(d, 5); val told = chargeTold; chargeRaw = r
-                if (told == null || r - told >= 2 || told - r >= 2) { chargeTold = r; onChange?.invoke("chargeRaw") }
+                // FF: not valid (seen 3 s after the charging gun was pulled with the key at ACC, 20 Dec 2026: the home
+                // screen then showed 100 %); the last real reading stays
+                val r = u(d, 5); val told = chargeTold
+                if (r != 0xFF) { chargeRaw = r; if (told == null || r - told >= 2 || told - r >= 2) { chargeTold = r; onChange?.invoke("chargeRaw") } }
+                set("chargeState", chargeState, u(d, 3)) { chargeState = it }
+                // The time left, as the cluster and the car's phone app show it: counts to the charge limit set there,
+                // in quarter hours. Near each step it flickers between the two for minutes: the time between the two is
+                // shown then (the owner, 20 Dec 2026: "show mid time of the charging when it flickers"), and the
+                // car's own figure again once it has stood for a minute.
+                val min = ((u(d, 1) and 7) shl 8 or u(d, 2)) / 4
+                val left = if (charging && min < 60) (u(d, 1) shr 3) * 60 + min else null
+                val last = leftTold; val nowMs = CarLamps.steadyMs()
+                val show = when {
+                    left == null -> null
+                    last == null -> left
+                    left != last -> if (Math.abs(left - last) == 15) (left + last) / 2 else left
+                    nowMs - leftAt > 60_000 -> left
+                    else -> chargeLeftMin
+                }
+                if (left != last) { leftTold = left; leftAt = nowMs }
+                set("chargeLeftMin", chargeLeftMin, show) { chargeLeftMin = it }
             }
             0x246 -> if (d.size >= 8) {
                 set("whPerKmA", whPerKmA, u(d, 3)) { whPerKmA = it }
@@ -330,6 +405,7 @@ class Car {
             0x2C6 -> if (d.size >= 4) set("parkActive", parkActive, u(d, 3) and 0x02 != 0) { parkActive = it }
             0x106 -> if (d.size >= 2) {
                 set("ready", ready, u(d, 0) != 0 || u(d, 1) != 0) { ready = it }
+                plug()
                 if (d.size >= 4) pedal = u(d, 3)
             }
         }
@@ -343,6 +419,8 @@ class Car {
     private fun cm(v: Int) = if (v in 1..250) v else 0
 
     companion object {
+        /** The car not ready and its battery taking charge for this long: the charging gun is in. */
+        var PLUG_MS = 1500L
         /** The cluster's percent for a 245 byte 5 value (see [chargeRaw]). */
         fun chargePercentOf(raw: Int): Float {
             fun curve(x: Double) = 0.0010977 * x * x + 0.578379 * x - 1.815005
@@ -361,11 +439,14 @@ class Car {
          * second sniffer is asked to pass on. 286 and 2D0 stay on it: the motion message has only a part of each.
          */
         val WANTED = intArrayOf(0x2D2, 0x2D0, 0x244, 0x286, 0x2B5, 0x103, 0x3B2, 0x4FA, 0x4FC, 0x243, 0x245, 0x246, 0x106, 0x2C8, 0x2C6,
-            // 18 Dec 2026: torque, power drawn and A/C load, temperatures, motor temperature, standstill, the car's clock,
+            // 18 Dec 2026: torque, power drawn and A/C load, temperatures, the A/C-side temperature (2D4), standstill, the car's clock,
             // the accelerometer, the trip metres (each changes 0.1-3 times a second while driving: about 15 a second together)
             0x113, 0x248, 0x2CB, 0x2D4, 0x295, 0x3C0, 0x2DA, 0x176,
             0x2B7,                                            // the range left (18 Dec 2026)
-            0x2E2)                                            // the low beam (19 Dec 2026)
+            0x2E2,                                            // the low beam (19 Dec 2026)
+            0x269)                                            // the gear really engaged (19 Dec 2026)
+            // (111, for "a start refused with the gun in", is not on the list: it carries the motor's torque and changes
+            // all the time on a drive. That notice needs "Record the line" on, which brings every message.)
     }
     private fun s16(d: ByteArray, i: Int): Int { val v = (u(d, i) shl 8) or u(d, i + 1); return if (v >= 0x8000) v - 0x10000 else v }
 }

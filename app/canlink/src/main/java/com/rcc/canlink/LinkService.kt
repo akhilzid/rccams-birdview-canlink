@@ -65,6 +65,7 @@ class LinkService : Service() {
         @Volatile var aaSessionRatio = 1f
         /** A call is on for which Android Auto's full screen was refused: the home shows Android Auto for it. */
         const val MIRRORS = "com.rcc.birdview.MIRRORS"
+        const val LID = "com.rcc.birdview.LID"
         const val MIRRORS_STALE_MS = 20_000L
         @Volatile var callView = false
         /** Night, for the home's night look: the car's lamps on, or the sun down (Night.kt). */
@@ -110,6 +111,8 @@ class LinkService : Service() {
     private lateinit var reader: FrameReader
     private val ui = Handler(Looper.getMainLooper())
     private var lastRawAt = 0L
+    private var listsGiven = 0                     // since the last minute's line
+    private var rawAtLastLine = 0L; private var lineAt = 0L
     private var lastOnSentAt = 0L
     private var fresh = true                       // the line was just opened: ask the sniffer for everything once
     private var rawAtLastTick = 0L
@@ -150,6 +153,7 @@ class LinkService : Service() {
         guard = if (android.os.Process.myUid() == android.os.Process.SYSTEM_UID) "android.permission.WRITE_SECURE_SETTINGS" else null
         registerReceiver(birdView, IntentFilter("com.rcc.birdview.SHOWING"), guard, null)
         registerReceiver(mirrors, IntentFilter(MIRRORS), guard, null)
+        registerReceiver(lid, IntentFilter(LID), guard, null)
         registerReceiver(callChanged, IntentFilter(CALL_CHANGED), guard, null)
         aaSessionRatio = prefs(this).getFloat("aa_session_ratio", 1f)
         // For trying things: `am broadcast -a com.rcc.canlink.PRETEND --es can 3b2:8000000000000000` makes the app
@@ -192,6 +196,7 @@ class LinkService : Service() {
         try { unregisterReceiver(pretend) } catch (_: Exception) {}
         try { unregisterReceiver(birdView) } catch (_: Exception) {}
         try { unregisterReceiver(mirrors) } catch (_: Exception) {}
+        try { unregisterReceiver(lid) } catch (_: Exception) {}
         try { unregisterReceiver(callChanged) } catch (_: Exception) {}
         if (ScreenGate.registered) L.i(ScreenGate.unregister())
         callView = false; showOrHideCall()
@@ -277,8 +282,13 @@ class LinkService : Service() {
 
     /** The wanted list, a number every 40 ms (the adapter answers each), then the mode again so that all of them come afresh. */
     private fun sendList() {
-        listSentAt = SystemClock.elapsedRealtime()
-        L.i("giving the adapter the list of ${Car.WANTED.size} wanted message numbers")
+        // (With the car not ready, key at ACC or charging, the adapter forgets list and mode every ten seconds or so
+        // and is given them again each time: that is what keeps the bus coming then, 950 times in two hours on 20 Dec
+        // 2026. Said in the log once, then counted in the minute's line.)
+        val now = SystemClock.elapsedRealtime()
+        if (listSentAt == 0L || now - listSentAt > 60_000) L.i("giving the adapter the list of ${Car.WANTED.size} wanted message numbers")
+        listsGiven++
+        listSentAt = now
         var at = 0L
         cmd.postDelayed({ send(FrameReader.build(0xD1, 0, 0, 0)) }, at)
         for (id in Car.WANTED) { at += 40; cmd.postDelayed({ send(FrameReader.build(0xD1, 1, id shr 8, id and 0xFF)) }, at) }
@@ -395,7 +405,7 @@ class LinkService : Service() {
         }
         if (name == "wheels" || name == "steeringRaw" || name == "ownSteering" || name == "brakePressure" || name == "volts12" ||
             name == "packVolts" || name == "wheelPulses" || name == "parkRear" || name == "parkCm" || name == "batteryC" ||
-            name == "cabinC" || name == "evaporatorC" || name == "motorTempRaw" || name == "standstill") return        // too lively for the list on the screen
+            name == "cabinC" || name == "evaporatorC" || name == "acSideRaw" || name == "standstill") return        // too lively for the list on the screen
         val line = stamp.format(Date()) + "  " + name + " = " + value(name)
         synchronized(changes) { changes.addLast(line); while (changes.size > 14) changes.removeFirst() }
         L.i("car: " + name + " = " + value(name))
@@ -403,7 +413,10 @@ class LinkService : Service() {
         if (name == "climate") {
             val first = !climateSeen; climateSeen = true
             val before = climateBefore; climateBefore = car.climate
-            if (!first) ui.post { showClimate(before) }
+            // Not while the car is not ready to drive (key at ACC, charging): whenever a door is opened or the car is
+            // unlocked then, its climate unit wakes, says "LO, fan 1, recirculation" for some seconds and goes off
+            // again, and the line popped up each time (the owner, 20 Dec 2026: "why the climate bar shows sometimes?").
+            if (!first && car.ready != false) ui.post { showClimate(before) }
         }
     }
 
@@ -424,8 +437,13 @@ class LinkService : Service() {
         "rangeKm" -> "${car.rangeKm} km"
         "drlOn" -> onOff(car.drlOn); "headlamps" -> onOff(car.headlamps); "rearDemist" -> onOff(car.rearDemist)
         "lampsByAuto" -> onOff(car.lampsByAuto); "highBeamAsked" -> onOff(car.highBeamAsked); "highBeamLit" -> onOff(car.highBeamLit)
-        "driveEngaged" -> onOff(car.driveEngaged); "acRunning" -> onOff(car.acRunning)
+        "driveEngaged" -> onOff(car.driveEngaged); "acRunning" -> onOff(car.acRunning); "gearEngaged" -> car.gearEngaged.toString()
         "chargeRaw" -> "${car.chargeRaw} (about %.0f %%)".format(car.chargePercent ?: 0f)
+        "chargeState" -> "%02x%s".format(car.chargeState ?: 0, if (car.charging) " (charging)" else "")
+        "chargeLeftMin" -> car.chargeLeftMin?.let { "%d:%02d".format(it / 60, it % 60) } ?: "none"
+        "gunIn" -> if (car.gunIn == true) "in" else "out"
+        "takingBack" -> onOff(car.takingBack)
+        "startRefused" -> "the key pushed to start with the charging gun in"
         else -> ""
     }
     private fun onOff(b: Boolean?) = if (b == true) "on" else "off"
@@ -448,6 +466,8 @@ class LinkService : Service() {
         car.steeringRaw?.let { i.putExtra("steeringRaw", it) }; car.packVolts?.let { i.putExtra("packVolts", it) }; car.chargePercent?.let { i.putExtra("chargePercent", it) }; car.drlOn?.let { i.putExtra("drlOn", it) }
         car.volts12?.let { i.putExtra("volts12", it) }; car.outsideC?.let { i.putExtra("outsideC", it) }
         car.ready?.let { i.putExtra("ready", it) }
+        // the lamps one by one, for the bird view's 3D car (0.27.0)
+        car.headlamps?.let { i.putExtra("headlamps", it) }; i.putExtra("highBeam", car.highBeam)
         sendBroadcastAsUser(i, android.os.Process.myUserHandle(), guard)     // (plain sendBroadcast from the system's user id logs a warning with a call trace every time)
     }
 
@@ -460,9 +480,11 @@ class LinkService : Service() {
             val now = SystemClock.elapsedRealtime()
             val p = port ?: return
             if (carDirty) { carDirty = false; tell() }
+            if (ticks % 20 == 19) carDirty = true          // told again every 5 s: an app that started later hears the state without waiting for a change
             if (++ticks % 4 == 0) {
                 trip.feed(car, now)
                 if (car.mirrorsFolded != null && now - mirrorsAt > MIRRORS_STALE_MS) { car.mirrorsFolded = null; L.i("mirrors: no word from the bird view for 20 s: not known") }
+                if (car.lidOpen != null && now - lidAt > MIRRORS_STALE_MS) { car.lidOpen = null; L.i("charging lid: no word from the bird view for 20 s: not known") }
                 val lit = car.lights == true || car.headlamps == true || ((car.ownFlags ?: 0) and 2) != 0
                 val told = nightWatch.isNight(lit, now, System.currentTimeMillis())
                 val n = nightPretended ?: told
@@ -510,7 +532,13 @@ class LinkService : Service() {
         override fun onReceive(c: Context, i: Intent) {
             sendClock()
             val p = port ?: return
-            L.i("line: ${p.bytesIn} bytes read, $rawPerSecond raw bus messages a second, ${reader.good} messages, ${reader.skipped} bytes fitted none" +
+            // (over the whole minute: the last quarter second's count read 0 through two hours of charging, in which the
+            // messages came in bursts, 20 a second in all)
+            val lineNow = SystemClock.elapsedRealtime()
+            val perSecond = if (lineAt == 0L) rawPerSecond else ((car.rawSeen - rawAtLastLine) * 1000 / maxOf(1L, lineNow - lineAt)).toInt()
+            rawAtLastLine = car.rawSeen; lineAt = lineNow
+            val given = listsGiven; listsGiven = 0
+            L.i("line: ${p.bytesIn} bytes read, $perSecond raw bus messages a second" + (if (given > 1) " (the adapter given its list $given times)" else "") + ", ${reader.good} messages, ${reader.skipped} bytes fitted none" +
                 (if (car.motionSeen > 0) ", ${car.motionSeen} motion messages (${car.motionMissed} gaps in their count)" else "") +
                 (if (p.error != null) ", error ${p.error}" else "") + (if (recordingTo != null) ", recording into $recordingTo" else ""))
         }
@@ -538,6 +566,8 @@ class LinkService : Service() {
                 // `--ez aanight true`: the report to the phone tried once, whatever the setting and without a phone
                 if (i.hasExtra("aanight")) { L.i("pretended report of night to the phone"); aaNightSaid = null; tellAaNight(); return }
                 // `--es mirrors folded` (or out): as if the bird view had said so, for ten minutes
+                // `--es lid open` (or shut): as if the bird view had said so, for ten minutes
+                i.getStringExtra("lid")?.let { car.lidOpen = it == "open"; lidAt = SystemClock.elapsedRealtime() + 600_000; L.i("pretended charging lid: $it"); return }
                 i.getStringExtra("mirrors")?.let { car.mirrorsFolded = it == "folded"; mirrorsAt = SystemClock.elapsedRealtime() + 600_000; L.i("pretended mirrors: $it"); return }
                 // `--es lamps left,head,brake` (left right hazard park head drl brake reverse; `off`: as the car says): the lamps on the car's picture
                 i.getStringExtra("lamps")?.let { CarLamps.pretended = CarLamps.parse(it); L.i("pretended lamps: $it"); return }
@@ -560,6 +590,15 @@ class LinkService : Service() {
     @Volatile private var birdViewAt = 0L
     // The mirrors folded or out, as the bird view tells it every 5 s (it knows by the fold motors' wires or by its
     // cameras; the car's bus says nothing of the mirrors). Not heard for 20 s: not known, and no warning.
+    // The charging lid open or not, as the bird view's left mirror camera sees it (every 5 s while it can look).
+    private var lidAt = 0L
+    private val lid = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            val o = i.getBooleanExtra("open", false)
+            lidAt = SystemClock.elapsedRealtime()
+            if (car.lidOpen != o) { car.lidOpen = o; L.i("charging lid: " + (if (o) "open" else "not seen open") + " (the bird view's word, by its left mirror camera)") }
+        }
+    }
     private var mirrorsAt = 0L
     private val mirrors = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
@@ -610,6 +649,7 @@ class LinkService : Service() {
             catch (e: Throwable) { L.e("door alert", e); alertCar = null; alertWhich = null; alertMove = null; return }
         }
         alertCar?.doors = doors
+        alertCar?.folded = car.mirrorsFolded == true
         alertWhich?.text = Alert.names(doors) ?: ""
         val kmh = Cluster.kmh(car)
         alertMove?.text = if (kmh >= 1f) "Car moving · %.0f km/h".format(kmh) else "Car standing"

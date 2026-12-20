@@ -419,7 +419,9 @@ class HomeActivity : Activity() {
     private val refresh = object : Runnable {
         override fun run() {
             val now = Date()
-            clock.text = SimpleDateFormat("HH:mm", Locale.US).format(now)
+            // as the stereo's clock setting has it: 24-hour, or 12-hour with a small AM / PM after it
+            clock.text = if (android.text.format.DateFormat.is24HourFormat(this@HomeActivity)) SimpleDateFormat("HH:mm", Locale.US).format(now)
+                else android.text.SpannableString(SimpleDateFormat("h:mm a", Locale.US).format(now)).apply { setSpan(android.text.style.RelativeSizeSpan(0.36f), length - 3, length, 0) }
             date.text = SimpleDateFormat("EEE d MMM", Locale.US).format(now)
             val svc = LinkService.instance; val c = svc?.car
             outside.text = c?.outsideC?.let { "$it °C outside" } ?: ""
@@ -428,7 +430,7 @@ class HomeActivity : Activity() {
                 val pc = c.chargePercent
                 val wh = listOfNotNull(c.whPerKmA, c.whPerKmB).filter { it > 0 }.minOrNull()
                 val est = if (c.rangeKm == null && pc != null && wh != null) Math.round(Math.round(pc) / 100f * Cluster.BATTERY_WH / wh.coerceIn(80, 250)) else null
-                for (g in energy) { g.percent = pc; g.rangeKm = c.rangeKm ?: est; g.estimated = c.rangeKm == null; g.invalidate() }
+                for (g in energy) { g.percent = pc; g.rangeKm = c.rangeKm ?: est; g.estimated = c.rangeKm == null; g.charging = c.charging; g.leftMin = c.chargeLeftMin; g.gunIn = c.gunIn == true; g.invalidate() }
                 val kw = Cluster.kw(c)
                 for (g in power) { g.kw = kw; g.pedal = c.pedal; g.brake = c.brakePressure; g.invalidate() }
                 for (v in cars) { v.car = c; v.invalidate() }

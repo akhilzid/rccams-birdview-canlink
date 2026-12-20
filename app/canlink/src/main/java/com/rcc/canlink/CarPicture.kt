@@ -18,10 +18,15 @@ import org.json.JSONObject
  * model as the bird view's car (sim/canlink_car.py; the model is "Tata Tiago" by BHP3D, CC-BY-4.0, see credit.txt
  * there). Seen from above the parts do not overlap, so a combination is put together from regions: left or right of
  * the middle, ahead of or behind the rear doors' hinge, and behind the boot lid's hinge.
+ *
+ * With the mirrors folded (the owner, 20 Dec 2026: the folded mirrors on the home's car too) the pictures a mirror
+ * is in are taken from a second set: everything shut, and each front door open with its mirror folded on it.
  */
 object CarPicture {
     private var shut: Bitmap? = null
+    private var shutFolded: Bitmap? = null
     private val parts = HashMap<Int, Bitmap>()
+    private val partsFolded = HashMap<Int, Bitmap>()        // the front doors only: the mirrors ride on them
     private val made = HashMap<Int, Bitmap>()
     private var middleCol = 0; private var rearDoorRow = 0; private var bootRow = 0
     @Volatile var problem: String? = null; private set
@@ -37,6 +42,11 @@ object CarPicture {
             val j = JSONObject(a.open("car/car.json").bufferedReader().readText())
             middleCol = Math.round(j.getDouble("middle_col")).toInt(); rearDoorRow = Math.round(j.getDouble("rear_door_row")).toInt(); bootRow = Math.round(j.getDouble("boot_row")).toInt()
             for ((bit, name) in NAMES) parts[bit] = a.open("car/$name.png").use { BitmapFactory.decodeStream(it) }
+            // the folded set is missing in a package put together by hand: then the mirrors are simply shown out
+            try {
+                for (bit in intArrayOf(0x80, 0x40)) partsFolded[bit] = a.open("car/${NAMES[bit]}_folded.png").use { BitmapFactory.decodeStream(it) }
+                shutFolded = a.open("car/shut_folded.png").use { BitmapFactory.decodeStream(it) }
+            } catch (e: Throwable) { partsFolded.clear(); shutFolded = null; L.i("the car's pictures with folded mirrors could not be read (${e.javaClass.simpleName}): the mirrors are shown out") }
             shut = a.open("car/shut.png").use { BitmapFactory.decodeStream(it) }
             true
         } catch (e: Throwable) { problem = "the car's pictures could not be read: ${e.javaClass.simpleName} ${e.message}"; L.i(problem!!); false }
@@ -73,19 +83,27 @@ object CarPicture {
         }
     }
 
-    /** The car with these doors open (bits as in Car.doors), or null if the pictures are not to be had. */
-    @Synchronized fun of(ctx: Context, doors: Int): Bitmap? {
+    /** Whether the mirrors can be shown folded (the second set of pictures is there). */
+    @Synchronized fun canFold(ctx: Context) = load(ctx) && shutFolded != null
+
+    /**
+     * The car with these doors open (bits as in Car.doors) and the mirrors folded or out, or null if the pictures
+     * are not to be had.
+     */
+    @Synchronized fun of(ctx: Context, doors: Int, folded: Boolean = false): Bitmap? {
         if (!load(ctx)) return null
-        val key = doors and 0xF8
-        val base = shut ?: return null
-        if (key == 0) return base
+        val f = folded && shutFolded != null
+        val open = doors and 0xF8
+        val base = (if (f) shutFolded else shut) ?: return null
+        if (open == 0) return base
+        val key = open or (if (f) 1 else 0)
         made[key]?.let { return it }
         val out = base.copy(Bitmap.Config.ARGB_8888, true)
         val cv = Canvas(out)
         val clear = Paint().apply { xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC) }
-        for ((bit, _) in NAMES) if (key and bit != 0) {
+        for ((bit, _) in NAMES) if (open and bit != 0) {
             val r = region(bit, out.width, out.height)
-            cv.drawBitmap(parts[bit] ?: continue, r, r, clear)
+            cv.drawBitmap((if (f) partsFolded[bit] else null) ?: parts[bit] ?: continue, r, r, clear)
         }
         made[key] = out
         return out
@@ -96,11 +114,13 @@ object CarPicture {
 class CarDoorsView(ctx: Context) : View(ctx) {
     var doors = 0
         set(v) { if (field != v) { field = v; invalidate() } }
+    var folded = false
+        set(v) { if (field != v) { field = v; invalidate() } }
     /** Room kept round the car (a share of the view) so that an open door's glow is not cut off at the edge. */
     var inset = 0f
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     override fun onDraw(cv: Canvas) {
-        val bmp = CarPicture.of(context, doors) ?: return
+        val bmp = CarPicture.of(context, doors, folded) ?: return
         val s = minOf(width.toFloat() / bmp.width, height.toFloat() / bmp.height) * (1f - inset)
         val w = bmp.width * s; val h = bmp.height * s
         val left = (width - w) / 2; val top = (height - h) / 2

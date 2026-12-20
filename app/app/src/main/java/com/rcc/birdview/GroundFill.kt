@@ -73,6 +73,7 @@ class GroundFill(private val pack: Pack) {
     /** Learns from the pictures how far off the wheels' movement is; for now it only writes to the log (see MoveLearner). */
     val learner = MoveLearner()
     private var against = 0                    // measurements in a row in which the pictures rolled the other way
+    private var along = 0                      // ... and the same way as the wheels are taken to
     /**
      * The car stands (its wheels say so) and what is round it has been painted since it stopped: the memory rests.
      * Nothing is drawn for it, measured or painted until the wheels turn again; what it holds stays as it is.
@@ -95,6 +96,7 @@ class GroundFill(private val pack: Pack) {
     // stretch of unbroken following it belongs to (`epoch`: a pause, a reset or a change of source begins a new one)
     private val slotTex = IntArray(SLOTS); private val slotFbo = IntArray(SLOTS)
     private val slotT = DoubleArray(SLOTS); private val slotEpoch = IntArray(SLOTS); private val slotUsed = BooleanArray(SLOTS)
+    private val slotSwing = BooleanArray(SLOTS)        // taken while the mirrors swung: only its front and rear cameras' ground is painted
     private var epoch = 0; private var movedEpoch = -1
     /**
      * Paint each picture only once the wheels' values for its moment have all arrived, at its settled place (the
@@ -304,6 +306,45 @@ class GroundFill(private val pack: Pack) {
             gl_FragColor = texture2D(uGround, st);
         }
     """
+    // The ground right beside the car at a fold (the owner's idea, 20 Dec 2026). With the mirrors folded their
+    // cameras no longer see a strip along each side (12 cm, more beside the front corners); the memory holds it only
+    // if the car has rolled over it, since the side cameras are not let paint that near the body. So while the
+    // mirrors are out a look at the ground is put by every GLIMPSE_MS (`glimpse`), and when the fold wire speaks the
+    // look from just before the mirrors moved is laid into what the memory does not hold there (`fillBeside`).
+    // The same look is what the bird view shows for the side cameras' ground while the mirrors swing, moved with the
+    // car (`lookBefore`, `sinceLook`; the owner's second idea that day), so looks are put by with the mirrors folded too.
+    private val glimpseTex = IntArray(2); private val glimpseFbo = IntArray(2)
+    private val glimpseAt = LongArray(2); private val glimpsePlace = Array(2) { DoubleArray(3) }; private val glimpseMark = IntArray(2) { -1 }
+    private val glimpseFolded = BooleanArray(2)
+    private var glimpseNew = 0
+    private var marks = 0                      // goes up whenever the car's place on the large picture is counted anew (the memory emptied)
+    private var pStrip = 0
+    private val stripFs = """
+        precision highp float;
+        uniform sampler2D uBird; uniform sampler2D uWas; uniform lowp sampler2D uSeenF; uniform vec2 uPx;
+        varying vec2 vUV; varying vec2 vSt;
+        void main() {
+            // remembered already, from a look the memory chose itself (not one kept over a switch-off, which is paler)
+            if (texture2D(uWas, vSt).a > 0.9) discard;
+            // only what the folded cameras do not see, and three points round it so that no seam is left
+            vec2 m = uPx * 3.0;
+            float seen = min(min(texture2D(uSeenF, vUV).a, min(texture2D(uSeenF, vUV + vec2(m.x, 0.0)).a, texture2D(uSeenF, vUV - vec2(m.x, 0.0)).a)),
+                             min(texture2D(uSeenF, vUV + vec2(0.0, m.y)).a, texture2D(uSeenF, vUV - vec2(0.0, m.y)).a));
+            if (seen > 0.5) discard;
+            // the last points against the body were not seen with the mirrors out either: the nearest seen point
+            // sideways stands in, three points (45 mm) at most
+            vec4 c = texture2D(uBird, vUV);
+            for (int k = 1; k <= 3; k++) {
+                if (c.a >= 0.75) break;
+                vec4 l = texture2D(uBird, vUV - vec2(uPx.x * float(k), 0.0)); vec4 r = texture2D(uBird, vUV + vec2(uPx.x * float(k), 0.0));
+                c = l.a > r.a ? l : r;
+            }
+            if (c.a < 0.75) discard;
+            // (a point at the edge of what is seen is mixed with the blank's grey: taken out again)
+            gl_FragColor = vec4(clamp((c.rgb - vec3(0.17) * (1.0 - c.a)) / c.a, 0.0, 1.0), 1.0);
+        }
+    """
+
     private val copyVs = "attribute vec2 aPos; varying vec2 vSt; void main() { vSt = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }"
     private val copyFs = """
         precision highp float;
@@ -345,6 +386,25 @@ class GroundFill(private val pack: Pack) {
     }
 
     private var okTex = 0; private var okTexF = 0
+    private var okSwing = 0                    // where painting goes on while the mirrors swing (PaintMask.frontRearOnly)
+    /** The paint mask for the time the mirrors swing: the front and rear cameras' own ground, by both tables. */
+    private fun swingMask(): Int {
+        fun bytes(b: ByteBuffer) = ByteArray(pack.birdW * pack.birdH * 4).also { b.position(0); b.get(it); b.position(0) }
+        val a = bytes(pack.birdW8); val f = pack.foldBirdW?.let { bytes(it) }
+        var m = PaintMask.frontRearOnly(PaintMask.make(a, pack.birdW, pack.birdH, pack.mmPerPx, SIDE_EDGE_MM.toDouble()), a, f, pack.birdW, pack.birdH)
+        if (f != null) { val mf = PaintMask.frontRearOnly(PaintMask.make(f, pack.birdW, pack.birdH, pack.mmPerPx, SIDE_EDGE_MM.toDouble()), f, a, pack.birdW, pack.birdH); m = ByteArray(m.size) { i -> if (m[i].toInt() != 0 && mf[i].toInt() != 0) 255.toByte() else 0 } }
+        val buf = ByteBuffer.allocateDirect(m.size).order(ByteOrder.nativeOrder()); buf.put(m); buf.position(0)
+        val t = IntArray(1); GLES20.glGenTextures(1, t, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, t[0])
+        for (p in intArrayOf(GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_TEXTURE_MAG_FILTER)) GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, p, GLES20.GL_NEAREST)
+        for (p in intArrayOf(GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_TEXTURE_WRAP_T)) GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, p, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, pack.birdW, pack.birdH, 0, GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, buf)
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 4)
+        var may = 0; for (v in m) if (v.toInt() != 0) may++
+        L.i("ground memory: while the mirrors swing the front and rear cameras paint on ($may points)")
+        return t[0]
+    }
     /** The paint mask (PaintMask) for one bird view weight table, as a picture of one byte a point. */
     private fun paintMask(w8: ByteBuffer): Int {
         val b = ByteArray(pack.birdW * pack.birdH * 4); w8.position(0); w8.get(b); w8.position(0)
@@ -389,6 +449,9 @@ class GroundFill(private val pack: Pack) {
         ringUse = ringPoints()
         GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
         pLight = program(lightVs, lightFs); pFlat = program(copyVs, flatFs)
+        pStrip = program(putVs, stripFs)
+        for (i in 0..1) { if (!target(pack.birdW, pack.birdH, true, glimpseTex, glimpseFbo, i)) pStrip = 0; glimpseAt[i] = 0L; glimpseMark[i] = -1 }
+        if (pStrip == 0) L.i("ground memory: no place for the looks beside the car")
         GLES20.glActiveTexture(GLES20.GL_TEXTURE6)
         val one = IntArray(1); val oneF = IntArray(1)
         var ok = target(size, size, true, tex, fbo, 0) && target(size, size, true, tex, fbo, 1)
@@ -414,6 +477,7 @@ class GroundFill(private val pack: Pack) {
         }
         folded = false; ego = egoOut
         okTex = paintMask(pack.birdW8); okTexF = pack.foldBirdW?.let { paintMask(it) } ?: 0
+        okSwing = try { swingMask() } catch (e: Throwable) { L.e("ground memory, the mask for the swing", e); 0 }
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         reset()
@@ -559,8 +623,16 @@ class GroundFill(private val pack: Pack) {
         reset(); lastStep = 0L
     }
 
-    /** Until this time (elapsedRealtime) nothing seen is painted: the mirrors are swinging (MirrorWires), or the body sways. */
+    /** Until this time (elapsedRealtime) nothing seen is painted: the body sways. */
     @Volatile var holdUntil = 0L
+    /**
+     * Until this time the mirrors swing (MirrorWires): the side cameras' pictures are not ground to keep, the front
+     * and rear cameras paint on (20 Dec 2026; until then nothing was painted for those 3 s, and after a fold while
+     * rolling the ground beside the front corners was missing for a second or two: seen on the virtual device).
+     */
+    @Volatile var swingUntil = 0L; private set
+    /** The mirrors begin to swing, until `until`; pictures taken from `from` on and still waiting to be painted are given up. Drawing thread. */
+    fun swing(until: Long, from: Long) { swingUntil = until; dropWaiting(from) }
     /** Ground farther than this from the car's body is not kept (mm); PAINT_REACH_MM unless changed for a trial (PRETEND --ei reach). */
     @Volatile var reachMm = PAINT_REACH_MM
     /** How far from where the cameras' view ends nothing is painted (mm); EDGE_MM unless changed for a trial (PRETEND --ei edge). */
@@ -604,7 +676,7 @@ class GroundFill(private val pack: Pack) {
 
     /** Forgets everything: the large picture is emptied and the car is put back in its middle. */
     fun reset() {
-        dropWaiting()
+        dropWaiting(); marks++
         posX = 0.0; posZ = 0.0; heading = 0.0; doubts = 0; moved = 0f; travelled = 0f; tookBack = false
         vel.fill(0f); sure = false; carry = false; waitCheck = false; done = null; measured = 0; wheelT = Double.NaN; covered = 0f; coverAsked = false; resting = false; stillSince = 0L; stillPaints = 0
         for (i in asked.indices) { if (sync[i] != 0L) GLES30.glDeleteSync(sync[i]); sync[i] = 0L; asked[i] = 0 }
@@ -680,6 +752,9 @@ class GroundFill(private val pack: Pack) {
             if (paused) { wheelT = Double.NaN; dropWaiting() }
             if (!wheelT.isNaN()) {
                 val mv = w.move(wheelT, t)
+                // (more than a picture's worth of movement at any speed the memory works at: a roll turned round after
+                // the fact, see WheelOdo, or the pictures were held up for a while)
+                if (Math.hypot(mv[0], mv[1]) > 250.0) L.i("ground memory: its place moved on by %.0f mm along the car and %.0f mm across, %.1f degrees, in one picture".format(mv[0], mv[1], Math.toDegrees(mv[2])))
                 advance(mv[0], mv[1], mv[2], true)
                 movedEpoch = epoch
                 wheelFwd = mv[0]; wheelAlong += mv[0]
@@ -805,8 +880,13 @@ class GroundFill(private val pack: Pack) {
             if (!held && now < holdUntil) dropWaiting(now - SWAY_BEFORE_MS)
         }
         val settled = bySettled && byWheels && w != null
+        if (byWheels && w != null) while (true) { L.i("ground memory: " + (w.takeNote() ?: break)) }
         if (settled) paintSettled(now)
-        if (now < holdUntil) return             // the mirrors are swinging, or the body is swaying: what is seen now is not ground to keep
+        // which way the car rolls has not been shown yet (WheelOdo): nothing is painted at a place that may be taken back
+        else if (byWheels && w != null && w.directionOpen) return
+        if (now < holdUntil) return             // the body is swaying: what is seen now is not ground to keep
+        val swinging = now < swingUntil
+        if (swinging && okSwing == 0) return
         // (twice a second: the share known under the body, and the colours for `fillGain`)
         if (++coverTurn >= 12) { coverTurn = 0; cover() }
         if (!coverWanted) covered = 0f
@@ -815,7 +895,7 @@ class GroundFill(private val pack: Pack) {
         // part that weighed on the graphics chip (3D view 17-22 pictures a second with it, 25 without: 16 Dec 2026).
         paintTurn = !paintTurn
         if (!paintTurn) return
-        if (stillSince != 0L) stillPaints++
+        if (stillSince != 0L && !swinging) stillPaints++
         // first the bird view as a picture of its own ...
         val bird = freeSlot(); lastBird = bird
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, slotFbo[bird]); GLES20.glViewport(0, 0, pack.birdW, pack.birdH)
@@ -829,10 +909,115 @@ class GroundFill(private val pack: Pack) {
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
         // ... then that picture laid into the large one: when its place is settled, or at once at the place carried on
+        slotSwing[bird] = swinging
         if (settled) { slotT[bird] = tPic; slotEpoch[bird] = epoch; slotUsed[bird] = true; paintSettled(now) }
-        else lay(bird, pose)
+        else lay(bird, pose, swinging)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         msPaint = msPaint * 0.9f + (android.os.SystemClock.elapsedRealtimeNanos() - t2) / 1e6f * 0.1f
+    }
+
+    /**
+     * A look at the ground as the cameras show it now, put by for the next fold or unfold: called for every picture
+     * while the mirrors are at rest and known to be as taken (`mirrorsFolded`, with that state's tables), taken every
+     * GLIMPSE_MS (also while the memory rests: one small picture drawn). Only while the wheels tell where the car is.
+     * Drawing thread.
+     */
+    fun glimpse(oes: Int, texM: FloatArray, active: FloatArray, gain: FloatArray, birdMap: Int, birdW: Int, birdTyre: Int, tyre: FloatArray?, mirrorsFolded: Boolean) {
+        if (!ready || pStrip == 0 || tooFast || !sure || !byWheels || folded != mirrorsFolded) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (glimpseMark[glimpseNew] == marks && now - glimpseAt[glimpseNew] < GLIMPSE_MS) return
+        val i = 1 - glimpseNew
+        GLES20.glDisable(GLES20.GL_BLEND); GLES20.glDisable(GLES20.GL_DEPTH_TEST); GLES20.glDisable(GLES20.GL_CULL_FACE)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, glimpseFbo[i]); GLES20.glViewport(0, 0, pack.birdW, pack.birdH)
+        common(oes, texM, active, gain, true, birdMap, birdW)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(pGround, "uPaint"), 2f)
+        if (birdTyre != 0 && tyre != null) {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE3); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, birdTyre)
+            GLES20.glUniform2f(GLES20.glGetUniformLocation(pGround, "uTyreOn"), tyre[0], tyre[1])
+        }
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        glimpseAt[i] = now; glimpseMark[i] = marks; glimpseNew = i; glimpseFolded[i] = mirrorsFolded
+        glimpsePlace[i][0] = posX; glimpsePlace[i][1] = posZ; glimpsePlace[i][2] = heading
+    }
+
+    /**
+     * The mirrors begin to fold: the newest look taken before `before` (elapsedRealtime; a moment ahead of the wire's
+     * word, which comes 0.05-0.15 s after the side pictures begin to move) is laid into the large picture where the
+     * folded cameras will see nothing and the memory holds nothing of its own. `seenFolded`: the folded bird view's
+     * weight table (seen where its alpha is set). Returns how old the look was (ms), or -1 if there was none to use.
+     * Drawing thread.
+     */
+    fun fillBeside(before: Long, seenFolded: Int): Long {
+        if (seenFolded == 0) return -1
+        val i = lookBefore(before, false)
+        if (i < 0) return -1
+        val g = glimpsePlace[i]
+        val at = floatArrayOf(g[0].toFloat(), g[1].toFloat(), Math.cos(g[2]).toFloat(), Math.sin(g[2]).toFloat())
+        // only the large picture's part round the car is touched (the bird view reaches `ext` mm from the car's middle)
+        val reach = Math.ceil(Math.hypot(maxOf(pack.ext[0], pack.ext[1]), pack.ext[2]) / pack.mmPerPx).toInt() + 4
+        val cx = ((g[1] / half * 0.5 + 0.5) * size).toInt(); val cy = ((g[0] / half * 0.5 + 0.5) * size).toInt()
+        GLES20.glDisable(GLES20.GL_BLEND); GLES20.glDisable(GLES20.GL_DEPTH_TEST); GLES20.glDisable(GLES20.GL_CULL_FACE)
+        GLES20.glEnable(GLES20.GL_SCISSOR_TEST); GLES20.glScissor(cx - reach, cy - reach, 2 * reach, 2 * reach)
+        GLES20.glViewport(0, 0, size, size)
+        GLES20.glEnableVertexAttribArray(0); quad.position(0); GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, 0, quad)
+        try {
+            // 1. the memory there as it is, set aside in the other large picture (free until the picture next slides):
+            //    a picture cannot be read while it is drawn into
+            val aside = 1 - cur
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo[aside])
+            GLES20.glUseProgram(pCopy)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex[cur])
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(pCopy, "uFrom"), 1)
+            GLES20.glUniform2f(GLES20.glGetUniformLocation(pCopy, "uShift"), 0f, 0f)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            // 2. the look laid in where that copy is empty
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo[cur])
+            GLES20.glUseProgram(pStrip)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, glimpseTex[i])
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(pStrip, "uBird"), 1)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE2); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex[aside])
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(pStrip, "uWas"), 2)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE3); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, seenFolded)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(pStrip, "uSeenF"), 3)
+            GLES20.glUniform2f(GLES20.glGetUniformLocation(pStrip, "uPx"), 1f / pack.birdW, 1f / pack.birdH)
+            GLES20.glUniform4fv(GLES20.glGetUniformLocation(pStrip, "uPose"), 1, at, 0)
+            GLES20.glUniform3f(GLES20.glGetUniformLocation(pStrip, "uExt"), pack.ext[0].toFloat(), pack.ext[1].toFloat(), pack.ext[2].toFloat())
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(pStrip, "uHalf"), half)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        } finally {
+            GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        }
+        return before - glimpseAt[i]
+    }
+
+    /** The newest look taken before `before` (elapsedRealtime) with the mirrors as `wasFolded`: its number, or -1 if there is none to use. */
+    fun lookBefore(before: Long, wasFolded: Boolean): Int {
+        if (!ready || pStrip == 0 || tooFast || !sure) return -1
+        var i = -1
+        for (k in 0..1) if (glimpseMark[k] == marks && glimpseFolded[k] == wasFolded && glimpseAt[k] in (before - GLIMPSE_OLD_MS)..before && (i < 0 || glimpseAt[k] > glimpseAt[i])) i = k
+        return i
+    }
+
+    /** Look `i` as a picture: the bird view on its table's points, seen where its alpha is set (unseen: the blank's grey). */
+    fun lookTexture(i: Int) = glimpseTex[i]
+
+    /**
+     * Where a point beside the car now lay in look `i`: `out` takes cos and sin of the car's turn since and how far
+     * it has come (mm, forward and to the right, along the car as it stood at the look), so that
+     * x' = cos x - sin z + forward, z' = sin x + cos z + right. False when that is no longer known (the memory was
+     * emptied since, or the wheels are not heard).
+     */
+    fun sinceLook(i: Int, out: FloatArray): Boolean {
+        if (i !in 0..1 || !ready || tooFast || !sure || !byWheels || glimpseMark[i] != marks) return false
+        val g = glimpsePlace[i]; val c = Math.cos(g[2]); val s = Math.sin(g[2])
+        val dx = pose[0] - g[0]; val dz = pose[1] - g[1]
+        out[0] = (pose[2] * c + pose[3] * s).toFloat(); out[1] = (pose[3] * c - pose[2] * s).toFloat()
+        out[2] = (c * dx + s * dz).toFloat(); out[3] = (-s * dx + c * dz).toFloat()
+        return true
     }
 
     /** The first picture place not waiting; if all are, the oldest is given up. */
@@ -878,7 +1063,7 @@ class GroundFill(private val pack: Pack) {
             val c = Math.cos(heading); val s = Math.sin(heading); val h = heading + (q[2] - p[2])
             pAt[0] = (posX + c * fwd - s * right).toFloat(); pAt[1] = (posZ + s * fwd + c * right).toFloat()
             pAt[2] = Math.cos(h).toFloat(); pAt[3] = Math.sin(h).toFloat()
-            lay(i, pAt)
+            lay(i, pAt, slotSwing[i])
             slotUsed[i] = false; settledPainted++
             settledWaitMs = settledWaitMs * 0.95f + (now - slotT[i]).toFloat() * 0.05f
         }
@@ -886,10 +1071,12 @@ class GroundFill(private val pack: Pack) {
     private val pAt = FloatArray(4)
 
     /** Lays the bird view's picture in `slot` into the large picture with the car at `at` (x, z, cos, sin). */
-    private fun lay(slot: Int, at: FloatArray) {
+    private fun lay(slot: Int, at: FloatArray, swing: Boolean = false) {
+        if (swing && okSwing == 0) return
         GLES20.glDisable(GLES20.GL_BLEND)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, slotTex[slot])
-        if (keepLit) { GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D); lit(at) }
+        // (while the mirrors swing the coarse brightness is left alone: the side cameras' share of the picture is not ground)
+        if (keepLit) { GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D); if (!swing) lit(at) }
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo[cur]); GLES20.glViewport(0, 0, size, size)
         GLES20.glUseProgram(pPut)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, slotTex[slot])
@@ -898,7 +1085,7 @@ class GroundFill(private val pack: Pack) {
         GLES20.glUniform1i(GLES20.glGetUniformLocation(pPut, "uBest"), 2)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(pPut, "uDarker"), if (keepLit) DARKER else 0f)
         GLES20.glUniform2f(GLES20.glGetUniformLocation(pPut, "uPx"), 2.5f / pack.birdW, 2.5f / pack.birdH)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE3); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (folded && okTexF != 0) okTexF else okTex)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE3); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (swing) okSwing else if (folded && okTexF != 0) okTexF else okTex)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(pPut, "uOk"), 3)
         val edgePx = edgeMm / pack.mmPerPx.toFloat()
         GLES20.glUniform2f(GLES20.glGetUniformLocation(pPut, "uEdge"), edgePx / pack.birdW, edgePx / pack.birdH)
@@ -1137,16 +1324,21 @@ class GroundFill(private val pack: Pack) {
             // three seconds while the car rolled back). Forwards from backwards the pictures can tell, whatever the
             // ground: six measurements in a row the other way, both sides clearly moving, and the direction is turned round.
             val pic = mv[0] / gap
+            // Not while the mirrors swing, nor for the measurements still on their way just after: the side cameras'
+            // pictures then move by themselves. (20 Dec 2026, unfolding while reversing: a second into the swing the
+            // pictures "showed the car rolling forwards", the memory was turned round and ran the wrong way for a
+            // second, until the swing was over; the ground under the car lay in three pieces that did not join.)
+            if (android.os.SystemClock.elapsedRealtime() < swingUntil + SWING_AFTER_MS) { against = 0; along = 0; return true }
             if (steady && agreed >= 0.85f && Math.abs(pic) > 3f) learner.measure(measuredSeq - gap, measuredSeq, mv[0].toDouble())
             if (steady && Math.abs(pic) > 8f && Math.abs(wheelFwd) > 8.0) {
                 against = if (agreed >= 0.5f && (pic > 0f) != (wheelFwd > 0.0)) against + 1 else 0
-                if (against >= 6) {
-                    against = 0
+                along = if (agreed >= 0.5f && (pic > 0f) == (wheelFwd > 0.0)) along + 1 else 0
+                if (against >= 6 || along >= 6) {
                     val w = wheels
-                    if (w != null) {
-                        w.turnRound(android.os.SystemClock.elapsedRealtime())
-                        L.i("ground memory: the pictures show the car rolling %s while the gear last told the other way: taken as %s from now".format(if (pic > 0f) "forwards" else "backwards", if (w.reversing) "reverse" else "forwards"))
-                    }
+                    // (also when they agree: a roll whose direction nothing has shown yet is settled by it, see WheelOdo)
+                    if (w != null && w.picturesShow(android.os.SystemClock.elapsedRealtime(), pic > 0f) && against >= 6)
+                        L.i("ground memory: the pictures show the car rolling %s while the gear last told the other way: taken as %s%s".format(if (pic > 0f) "forwards" else "backwards", if (w.reversing) "reverse" else "forwards", if (w.watchDirection) "" else " from now"))
+                    against = 0; along = 0
                 }
             }
             return true
@@ -1188,6 +1380,7 @@ class GroundFill(private val pack: Pack) {
             }
             cur = to
             posX -= sx * k; posZ -= sz * k
+            for (g in glimpsePlace) { g[0] -= sx * k; g[1] -= sz * k }      // the looks put by slide with the picture
         }
     }
 
@@ -1209,6 +1402,14 @@ class GroundFill(private val pack: Pack) {
         const val SWAY_BEFORE_MS = 150L
         /** Bird view pictures that can wait for their settled place (every second picture is painted: 0.2 s is 3 of them). */
         const val SLOTS = 8
+        /** After the mirrors have swung the pictures' word on the car's direction is not heard for this long yet (measurements under way). */
+        const val SWING_AFTER_MS = 500L
+        /** A look at the ground beside the car is put by this often while the mirrors are out (see `glimpse`). */
+        const val GLIMPSE_MS = 400L
+        /** A look older than this is not laid in at a fold. */
+        const val GLIMPSE_OLD_MS = 3000L
+        /** The look laid in at a fold is from at least this long before the wire's word (the side pictures move 0.05-0.15 s before it). */
+        const val GLIMPSE_LEAD_MS = 300L
         const val COVER_W = 8; const val COVER_H = 16      // points of the body's box looked up for `covered`
         const val RING_W = 16; const val RING_H = 32       // points round the body looked up for the live ground's colour
         const val RING_OUT = 300.0                         // mm outside the unseen box that count as "beside the car"

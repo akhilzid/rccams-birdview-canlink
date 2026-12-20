@@ -181,6 +181,8 @@ class SettingsActivity : Activity() {
         choice("Mirrors", "Folded, the mirror cameras look elsewhere and the view is joined up differently. The car does not say which; the app tells by the picture",
             listOf("Told by the picture" to 0, "Always taken as out" to 1, "Always taken as folded" to 2),
             { Engine.prefs.getInt("mirrors", 0) }) { v -> Engine.prefs.edit().putInt("mirrors", v).apply(); Engine.renderer.foldMode = v }
+        switch("Still picture while the mirrors swing", "With the fold motors' wires on the stereo's inputs: for the two seconds of a fold or unfold the ground the mirror cameras show stands still without colour (and the 3D view or a side view), the front and rear stay live. Off: the live picture all through, sweeping across the ground",
+            { Engine.prefs.getBoolean("freeze_swing", true) }) { on -> Engine.prefs.edit().putBoolean("freeze_swing", on).apply(); Engine.renderer.freezeSwing = on }
         switch("Correct the car's clock in the afternoon", "On a 12-hour clock the stereo tells the car the wrong hour after 1 pm; this app sends the right one after it",
             { try { File(filesDir, "clock_fix").readText().trim() != "0" } catch (_: Exception) { true } }) { on ->
             try { File(filesDir, "clock_fix").writeText(if (on) "1" else "0") } catch (_: Exception) {}

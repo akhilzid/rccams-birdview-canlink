@@ -246,12 +246,25 @@ object Engine {
     // with the camera still "running" but no picture at all until a restart). While the camera says it runs and
     // no picture has come for a while, it is opened again: after 4 s, then less often while it stays dark
     // (10, 30, 60 s), so a camera that has no power is not hammered.
+    //
+    // Time the stereo slept is no time without a picture (20 Dec 2026: the camera had been left running into a
+    // 9.5 h sleep; at the moment of waking this watch read "no picture for 34390 s" and opened it again at once,
+    // and 5 s later the camera service held a processor until the stereo's watchdog reset it. On the two wakes
+    // before, the same reopening came 4 s after the wake and went well). So when this watch itself has not run
+    // for 3 s, it begins afresh: the camera gets its 4 s after the wake.
     private var seenFrames = -1L
     private var seenAt = 0L
     private var stalls = 0
+    private var watchedAt = 0L
     private fun stallCheck(st: String) {
         val now = android.os.SystemClock.elapsedRealtime()
         val f = renderer.frames
+        val unseen = if (watchedAt == 0L) 0L else now - watchedAt
+        watchedAt = now
+        if (unseen > 3000) {
+            L.i("camera watch: %.0f s went by unwatched (the stereo slept, or this app was held up): its wait begins afresh".format(unseen / 1000.0))
+            seenFrames = f; seenAt = now; stalls = 0; return
+        }
         if (play != null || !camerasFree || taking || !st.contains("running at")) { seenFrames = f; seenAt = now; return }
         if (f != seenFrames) {
             if (stalls > 0) L.i("camera: pictures arriving again after %d reopening(s)".format(stalls))
@@ -325,6 +338,7 @@ object Engine {
         running = false
         L.i("cameras let go: $why")
         ui.removeCallbacks(watch)
+        watchedAt = 0L                             // (the camera watch stops with them: its next run is a first one)
         // (recording is switched off first: a picture still arriving before the cameras are closed began a new
         // file of a few pictures; EngineService switches it on again when the cameras are wanted)
         onGl { renderer.record = false; renderer.saveFill(); renderer.endRecording() }

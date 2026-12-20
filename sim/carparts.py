@@ -76,11 +76,18 @@ STEADY = {
     'rev': dict(box=(-1725.0, -1610.0, 935.0, 992.0, 500.0, 665.0), glow=(-1700.0, 963.0, 583.0), half_mm=140.0, level=1.0, sides='r'),
     'head': dict(box=(1430.0, 1560.0, 735.0, 860.0, 495.0, 710.0), glow=(1520.0, 800.0, 575.0), half_mm=260.0, level=1.0),
     'tail': dict(box=(-1755.0, -1560.0, 865.0, 1040.0, 475.0, 740.0), glow=(-1715.0, 950.0, 615.0), half_mm=190.0, level=0.7),
+    # Two lamps the model has no piece of its own for: only their light is drawn (19 Dec 2026, when the car's own
+    # signals for the brake and the daytime lamps were being used for the car's picture): the high stop lamp at the
+    # spoiler's rear edge (the model's roof ends at x -1400..-1500, y 1494), and the daytime lamps low in the front
+    # bumper (the body's front at y 400..500, |z| 560 is at x 1748).
+    'stop': dict(box=None, glow=(-1470.0, 1480.0, 0.0), half_mm=170.0, level=1.0, sides='c'),
+    'drl': dict(box=None, glow=(1800.0, 450.0, 560.0), half_mm=150.0, level=1.0),      # (50 mm ahead of the bumper: at 1755 the body hid it from above)
 }
 # every lamp by number, as the app's tables name them, with the colour it shines in
-LAMPS = ['', 'l', 'r', 'head', 'tail', 'rev']
+LAMPS = ['', 'l', 'r', 'head', 'tail', 'rev', 'stop', 'drl']
 AMBER = (1.0, 0.50, 0.02)
-COLOUR = {'': (0.0, 0.0, 0.0), 'l': AMBER, 'r': AMBER, 'head': (1.0, 0.96, 0.84), 'tail': (1.0, 0.05, 0.03), 'rev': (1.0, 1.0, 0.94)}
+COLOUR = {'': (0.0, 0.0, 0.0), 'l': AMBER, 'r': AMBER, 'head': (1.0, 0.96, 0.84), 'tail': (1.0, 0.05, 0.03), 'rev': (1.0, 1.0, 0.94),
+          'stop': (1.0, 0.05, 0.03), 'drl': (0.90, 0.96, 1.0)}
 BLINK_S = 0.72                 # one flash and one pause: about 83 a minute (the car reports "on", not each flash)
 
 
@@ -182,6 +189,8 @@ def split(group, material, p, idx):
                     rest &= ~sel
         for name, d in STEADY.items():                       # in this order: the reversing lamp lies inside the tail lamp's box
             b = d['box']
+            if b is None:                                    # (a lamp of light alone)
+                continue
             sel = rest & (mid[:, 0] > b[0]) & (mid[:, 0] < b[1]) & (mid[:, 1] > b[2]) & (mid[:, 1] < b[3]) & (np.abs(mid[:, 2]) > b[4]) & (np.abs(mid[:, 2]) < b[5])
             sides = d.get('sides', 'lr')
             if 'l' not in sides:
@@ -207,11 +216,15 @@ def glows():
             out.append((side, x, y, sign * z, ('mirror_' + side) if where == 'mirror' else 'body', h))
     for name, d in STEADY.items():
         x, y, z = d['glow']
+        if d.get('sides') == 'c':                           # one lamp on the car's middle
+            out.append((name, x, y, 0.0, 'body', d['half_mm']))
+            continue
         out += [(name, x, y, sign * z, 'body', d['half_mm']) for side, sign in (('l', -1.0), ('r', 1.0)) if side in d.get('sides', 'lr')]
     return out
 
 
-def levels(indicator_l=0.0, indicator_r=0.0, lights=False, reverse=False):
+def levels(indicator_l=0.0, indicator_r=0.0, lights=False, reverse=False, brake=False, drl=False):
     """How brightly each lamp shines: {lamp name: 0..1}."""
     return {'l': indicator_l, 'r': indicator_r, 'head': STEADY['head']['level'] if lights else 0.0,
-            'tail': STEADY['tail']['level'] if lights else 0.0, 'rev': STEADY['rev']['level'] if reverse else 0.0}
+            'tail': 1.0 if brake else STEADY['tail']['level'] if lights else 0.0, 'rev': STEADY['rev']['level'] if reverse else 0.0,
+            'stop': 1.0 if brake else 0.0, 'drl': 1.0 if drl else 0.0}

@@ -83,6 +83,23 @@ class CarSignals(private val ctx: Context) {
     /** The car's lights are on (bit 2; it also pulses when the headlamps are flashed). */
     val lights: Boolean get() = flags >= 0 && (flags and 2) != 0
     /**
+     * The lamps one by one, as CAN Link reads them from the car's bus and tells them (its CAR broadcast, at each change
+     * and every 5 s, from CAN Link 0.27.0): park lamps, low beam, high beam, daytime lamps, brake. The stereo's own car
+     * service knows only one "lights on" for park lamps and headlamps alike, and nothing of the brake. Null until
+     * told, and while CAN Link is not heard: the 3D car then lights head and tail lamps together as before.
+     */
+    class Lamps(val park: Boolean, val head: Boolean, val high: Boolean, val drl: Boolean, val brake: Boolean)
+    @Volatile var lampsPretended: Lamps? = null        // for trying the drawing (PRETEND --es lamps park,head,brake)
+    @Volatile private var lampsTold: Lamps? = null
+    val lamps: Lamps? get() = lampsPretended ?: if (wheelKmh.isNaN()) null else lampsTold
+    private val carState = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (!i.hasExtra("headlamps") || !i.hasExtra("lights")) return        // (an older CAN Link, or the bus not read yet)
+            lampsTold = Lamps(i.getBooleanExtra("lights", false), i.getBooleanExtra("headlamps", false), i.getBooleanExtra("highBeam", false),
+                i.getBooleanExtra("drlOn", false), i.getBooleanExtra("brake", false))
+        }
+    }
+    /**
      * Is the sun up where the car is? Worked out from the GPS reading as it comes in (the sun's height from the
      * place and the time; above -4 degrees counts as day) and kept only as this yes or no: the place itself is not
      * kept or written anywhere. Null until the GPS has given a place. The pictures cannot tell day from night: the
@@ -282,7 +299,7 @@ class CarSignals(private val ctx: Context) {
     @Volatile private var selectorTold = '?'
     val selector: Char get() = if (wheelKmh.isNaN()) '?' else selectorTold
     private var motionThread: android.os.HandlerThread? = null
-    private var pulsesSeenAt = 0L; private var pulsesSaid = false
+    private var pulsesSeenAt = 0L; private var pulsesSaid = false; private var turnSaid = false
     private var wheelsSeenAt = 0L; private var steeringSeenAt = 0L; private var gearSeenAt = 0L; private var motionSaid = false
     private val motion = object : android.content.BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
@@ -319,6 +336,11 @@ class CarSignals(private val ctx: Context) {
                 val sa = i.getLongExtra("steeringAt", 0L)
                 if (i.hasExtra("steering") && sa != steeringSeenAt) { steeringSeenAt = sa; steeringTenths = i.getIntExtra("steering", 0); o.steering(if (sa != 0L) sa else at, steeringTenths) }
                 i.getStringExtra("selector")?.firstOrNull()?.let { selectorTold = it }
+                // the turning sensor: with the steering wheel it shows which way the car rolls (see WheelOdo)
+                if (i.hasExtra("turnRate")) {
+                    o.turnRate(at, i.getIntExtra("turnRate", 0))
+                    if (!turnSaid) { turnSaid = true; L.i("car's movement: the turning sensor is heard (with the steering wheel it shows which way the car rolls)") }
+                }
                 val ga = i.getLongExtra("gearAt", 0L)
                 if (i.hasExtra("reverse") && (ga != gearSeenAt || !motionSaid)) { gearSeenAt = ga; selectorReverse = i.getBooleanExtra("reverse", false); o.reverse(if (ga != 0L) ga else at, selectorReverse) }
                 // only once the wheels and the steering are both known is CAN Link taken as heard
@@ -336,6 +358,7 @@ class CarSignals(private val ctx: Context) {
         try {
             val system = android.os.Process.myUid() == android.os.Process.SYSTEM_UID
             ctx.registerReceiver(link, android.content.IntentFilter("com.rcc.canlink.OWN"), if (system) "android.permission.WRITE_SECURE_SETTINGS" else null, null)
+            ctx.registerReceiver(carState, android.content.IntentFilter("com.rcc.canlink.CAR"), if (system) "android.permission.WRITE_SECURE_SETTINGS" else null, null)
             // on a thread of its own: taken on the app's main thread, the values waited whenever that was busy (opening
             // the screen held them up for over 1.5 s on the stereo, 17 Dec 2026, and CAN Link counted as silent)
             val t = android.os.HandlerThread("movement in").apply { start() }
@@ -370,6 +393,7 @@ class CarSignals(private val ctx: Context) {
         if (service != null) { call(2, "steering off", esp); call(6, "raw messages off", carData); call(10, "speed off", speedCb) }
         try { ctx.unbindService(conn) } catch (_: Exception) {}
         try { ctx.unregisterReceiver(link) } catch (_: Exception) {}
+        try { ctx.unregisterReceiver(carState) } catch (_: Exception) {}
         try { ctx.unregisterReceiver(motion) } catch (_: Exception) {}
         try { motionThread?.quitSafely() } catch (_: Exception) {}
         motionThread = null

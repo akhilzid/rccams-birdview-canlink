@@ -42,12 +42,16 @@ object Cluster {
     /** `short`: for a narrow place, many open doors as a count (Alert.short). */
     fun warnings(c: Car, short: Boolean = false): List<String> {
         val out = ArrayList<String>()
+        // a start just refused because the charging gun is in (for 8 s, as the cluster says it)
+        if (c.gunIn == true && c.startRefusedAt != 0L && CarLamps.steadyMs() - c.startRefusedAt < 8000) out.add("Unplug the charger")
         val moving = kmh(c) >= 3f
         val doors = c.doors ?: 0
         if (doors != 0) out.add((if (short) Alert.short(doors) else Alert.names(doors)?.let { "$it open" }) ?: "Door open")
         if (moving && c.handbrake == true) out.add("Handbrake on")
         // driven off with the mirrors in (out of a tight place they are folded on purpose: only from 15 km/h)
         if (c.mirrorsFolded == true && kmh(c) >= MIRRORS_WARN_KMH) out.add("Mirrors folded")
+        // the charging lid left open with the gun out (the bird view's camera sees it; by day only): from the car being made ready
+        if (c.lidOpen == true && c.gunIn != true && (c.ready == true || moving)) out.add("Charging lid open")
         if (c.driverBelt == false && c.ready == true) out.add("Belt not fastened")
         if (c.passengerUnbelted == true && moving) out.add("Passenger belt")
         c.volts12?.let { if (it in 1f..11.8f) out.add("12 V low: %.1f V".format(it)) }
@@ -61,7 +65,28 @@ class EnergyGauge(ctx: Context, private val u: Float, private val compact: Boole
     var percent: Float? = null
     var rangeKm: Int? = null
     var estimated = false                              // the range is our estimate (the car's own has not come yet)
+    /** While the car charges: the minutes left as the car tells them (null: charging, time not told), and that it charges; the gun in without charging. */
+    var charging = false; var leftMin: Int? = null; var gunIn = false
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private fun chargeWord(): String? = when {
+        charging -> leftMin?.let { "charging · %d:%02d left".format(it / 60, it % 60) } ?: "charging"
+        gunIn -> "plugged in"
+        else -> null
+    }
+    /** When the charge is expected to end, by the stereo's clock (the owner, 20 Dec 2026): null unless charging with the time left known. */
+    private fun endWord(): String? = if (charging) leftMin?.let { "ends about " + endClock(System.currentTimeMillis(), it, java.util.TimeZone.getDefault(), android.text.format.DateFormat.is24HourFormat(context)) } else null
+    companion object {
+        /**
+         * The clock time `leftMin` minutes from `nowMs`, to the nearest five minutes (the car tells the time left in
+         * quarter hours), written as the stereo's clock setting has it: 24-hour, or 12-hour with AM / PM (the owner,
+         * 20 Dec 2026: "the time need to obey the 12H / 24H clock setting in stereo").
+         */
+        fun endClock(nowMs: Long, leftMin: Int, zone: java.util.TimeZone, h24: Boolean): String {
+            val five = 5 * 60_000L
+            val at = (nowMs + leftMin * 60_000L + five / 2) / five * five
+            return java.text.SimpleDateFormat(if (h24) "HH:mm" else "h:mm a", java.util.Locale.US).apply { timeZone = zone }.format(java.util.Date(at))
+        }
+    }
 
     /** As a level bar (the strip beside Android Auto): the percent large on the left, the range on the right, the bar under both. */
     private fun drawBar(cv: Canvas, w: Float, h: Float) {
@@ -75,7 +100,14 @@ class EnergyGauge(ctx: Context, private val u: Float, private val compact: Boole
         rangeKm?.let { km ->
             p.textAlign = Paint.Align.RIGHT
             p.textSize = 24f * u; p.color = Cluster.TEXT; cv.drawText((if (estimated) "≈ " else "") + "$km km", w, 28f * u, p)
-            p.textSize = 12f * u; p.color = Cluster.FAINT; p.typeface = Typeface.DEFAULT; cv.drawText("RANGE", w, 44f * u, p)
+            if (chargeWord() == null) { p.textSize = 12f * u; p.color = Cluster.FAINT; p.typeface = Typeface.DEFAULT; cv.drawText("RANGE", w, 44f * u, p) }
+        }
+        // charging: in place of the word RANGE (also when no range is known)
+        chargeWord()?.let { word ->
+            p.textAlign = Paint.Align.RIGHT; p.textSize = 12f * u; p.color = if (charging) Cluster.GREEN else Cluster.FAINT; p.typeface = Typeface.DEFAULT
+            // (in the bar there is one line: the time left and when it ends, without the word "charging")
+            val line = endWord()?.let { e -> leftMin?.let { "%d:%02d left · %s".format(it / 60, it % 60, e.replace("ends about", "ends")) } } ?: word
+            cv.drawText(line.uppercase(), w, 44f * u, p)
         }
         val top = 54f * u; val high = 9f * u
         p.color = Cluster.TRACK; cv.drawRoundRect(RectF(0f, top, w, top + high), high / 2, high / 2, p)
@@ -108,7 +140,13 @@ class EnergyGauge(ctx: Context, private val u: Float, private val compact: Boole
         rangeKm?.let { km ->
             p.textSize = (if (compact) 22f else 26f) * u; p.color = Cluster.TEXT
             cv.drawText((if (estimated) "≈ " else "") + "$km km", cx, cy + (if (compact) 34f else 40f) * u, p)
-            if (!compact) { p.textSize = 14f * u; p.color = Cluster.FAINT; p.typeface = Typeface.DEFAULT; cv.drawText("RANGE", cx, cy + 66f * u, p) }
+            if (!compact && chargeWord() == null) { p.textSize = 14f * u; p.color = Cluster.FAINT; p.typeface = Typeface.DEFAULT; cv.drawText("RANGE", cx, cy + 66f * u, p) }
+        }
+        // charging: in place of the word RANGE (in the compact ring under the range)
+        chargeWord()?.let { word ->
+            p.textSize = (if (compact) 13f else 15f) * u; p.color = if (charging) Cluster.GREEN else Cluster.DIM; p.typeface = Typeface.DEFAULT
+            cv.drawText(word, cx, cy + (if (compact) 52f else 66f) * u, p)
+            if (!compact) endWord()?.let { cv.drawText(it, cx, cy + 86f * u, p) }
         }
     }
 }
@@ -239,7 +277,9 @@ class CarClusterView(ctx: Context, private val u: Float, private val header: Boo
             top = 84f * u
         }
         val doors = c.doors ?: 0
-        val bmp = CarPicture.of(context, doors)
+        // the mirrors as the bird view last said (not known: drawn out, as the car is driven)
+        val folded = c.mirrorsFolded == true && CarPicture.canFold(context)
+        val bmp = CarPicture.of(context, doors, folded)
         // as tall as there is room for, but narrow enough to leave the wheel chips room on both sides
         val chipRoom = 74f * u * chipScale * 1.1f
         val aspect = if (bmp != null) bmp.width.toFloat() / bmp.height else 0.67f
@@ -260,7 +300,10 @@ class CarClusterView(ctx: Context, private val u: Float, private val header: Boo
             CarLampsDraw.under(cv, lamps, left, top, s, if (header) 84f * u else 0f)
             CarPicture.glows(cv, doors, bmp.width, bmp.height, left, top, s)
             cv.drawBitmap(bmp, null, RectF(left, top, left + cw, top + ch), bmpPaint)
-            CarLampsDraw.over(cv, lamps, flashOn, doors, left, top, s)
+            CarLampsDraw.over(cv, lamps, flashOn, doors, left, top, s, folded)
+            // the charging gun, while it is in; its light breathes while the car charges
+            if (c.gunIn == true) { CarPlugDraw.draw(cv, c.charging, left, top, s); if (c.charging) postInvalidateDelayed(120) }
+            else if (c.lidOpen == true) CarPlugDraw.lid(cv, left, top, s)
         }
         // the wheels' speeds at the wheels (front at about a third of the picture, rear at about four fifths)
         c.wheels?.let { ws ->
@@ -270,7 +313,8 @@ class CarClusterView(ctx: Context, private val u: Float, private val header: Boo
                 val yf = top + ch * 0.30f - chipH / 2; val yr = top + ch * 0.76f - chipH / 2
                 val names = arrayOf("FL km/h", "FR", "RL", "RR")
                 val pos = arrayOf(floatArrayOf(xl, yf), floatArrayOf(xr, yf), floatArrayOf(xl, yr), floatArrayOf(xr, yr))
-                for (k in 0..3) chip(cv, pos[k][0], pos[k][1], chipW, chipH, "%.0f".format(ws[k] * Cluster.KMH_PER_RPM), if (chipScale < 1f) null else names[k])
+                // (the rear left wheel's makes room for the charging gun: the car stands while that is in)
+                for (k in 0..3) if (!(k == 2 && c.gunIn == true)) chip(cv, pos[k][0], pos[k][1], chipW, chipH, "%.0f".format(ws[k] * Cluster.KMH_PER_RPM), if (chipScale < 1f) null else names[k])
             }
         }
         // the most urgent warning, over the car

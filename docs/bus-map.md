@@ -6,7 +6,8 @@ car (Tiago EV, 24 kWh Long Range, 2024) and watching the bus through a Hiworld C
 
 Notation: the message number in hex, the byte (0 first) and the bit (7 the highest). "Confirmed" means the action
 was repeated, or the value agreed with the instrument cluster. "Candidate" means it was seen once or inferred from
-recordings, and the unit may be rough.
+recordings, and the unit may be rough. "From recordings" means it was found by comparing the recorded drives with
+signals already known (19 Dec 2026), fits all of them, and has not been tried on purpose.
 
 ## Body and controls
 
@@ -24,8 +25,12 @@ recordings, and the unit may be rough.
 | Daytime running lamps lit | 3B2 byte 4 bit 4 | 1 lit | confirmed |
 | Doors | 3B2 bytes 0-1 | byte 0: 0x10 front left, 0x80 front right; byte 1: 0x08 rear left, 0x01 rear right, 0x80 boot; 1 = open | confirmed |
 | Gear selector | 286 byte 4 | 8 R, 1 N, 2 D, 7 S | confirmed |
+| Gear really engaged | 269 byte 4 | 00 none (N), 04 D, 0C R; agreed with the selector but for 13 s of two hours, at the changes; S not seen | from recordings |
+| Indicators, second copies | 2D0 byte 2 bit 7 (left), 2D0 byte 3 bit 4 (right) | 1 on, with each flash | from recordings |
+| Steering angle without sign | 115 bytes 0-1 (the same in 28B bytes 0-1) | 45.55 steps a degree of the wheel | from recordings |
+| Steering speed without sign | 0C0 byte 2 | about 3.9 degrees a second a step | from recordings |
 | Reverse really engaged | 2D0 byte 1 bit 6 | 1 engaged | confirmed |
-| Drive engaged | 244 byte 0 bit 6 | 1 in D or R | candidate |
+| Drive engaged | 244 byte 0 bit 6 | 1 in D or R (also while taking power back), 0 in N; also 1 with the key at ACC and the gun out, 0 with the gun in | from recordings |
 | Handbrake | 2B5 byte 2 bit 3 | 1 pulled | confirmed |
 | Driver's belt | 103 byte 3, low two bits | 0 fastened, 3 not | confirmed |
 | Passenger unbelted | 103 byte 3 bit 2 | 1 seat occupied, belt not fastened | confirmed |
@@ -50,21 +55,31 @@ while the parking lamps or headlamps are on.
 | Vertical acceleration | 2DA bytes 4-5 | big-endian, about 1 mg a step (960 at rest) | candidate |
 | Turning rate | 2DB bytes 5-6 | big-endian, signed; about 0.021 degrees a second a step, about -15 at rest, positive = turning left | candidate (in bends it explains the left/right wheel difference to within 5 %) |
 | Odometer | 4FA bytes 3-5 | km | confirmed |
+| Speed, whole km/h | 4FC byte 4 | as a cluster would show it (0.97 of the wheels' speed) | from recordings |
+| Metres driven, second counter | 3B4 bytes 2-3 | 16 bits, 1 m a step, no reset over a day | from recordings |
+| Minute counter | 4FA bytes 1-2 | one a minute while the car is awake; asleep not known | from recordings |
+| Course by GPS | 3C0 byte 0 | 2 degrees a step, 0 while standing | from recordings |
 
 ## Drive and battery
 
 | Signal | Where | Values | Status |
 |---|---|---|---|
-| Charge | 245 byte 5 | not in proportion to the cluster's percent; see below | confirmed |
+| Charge | 245 byte 5 | not in proportion to the cluster's percent; see below. 0xFF = not valid (seen 3 s after the charging gun was pulled, key at ACC) | confirmed |
+| Charging time left | 245 bytes 1-2 | hours = byte 1 >> 3, minutes = byte 2 / 4 (quarter hours); 4:00 down to 2:45 over an hour of AC charging, as the cluster showed | confirmed |
+| Charging | 245 byte 3 | 02 while AC charging (from 15 s after the gun went in); 00 once the charge was stopped at the charger (80 while driving); bytes 1-2 then read 04 02 | from recordings |
+| Charging gun in | 244 byte 1, upper half = 5 (bytes 0-1 read 20 50) | on from the gun going in to its coming out, also with the charge stopped at the charger and after the lock was released; seen pulled and put back | confirmed |
+| Taking power back (regeneration) | 244 byte 1, upper half = 4 (bytes 0-1 read 40 40) | at every lift of the pedal on a drive; 3 (40 30 / 00 30) while ready otherwise, 0 with the car not ready | from recordings |
+| Ignition on, not started | 244 byte 1, upper half = 1 (bytes 0-1 read 60 10) | 0 (60 00 / 40 00) with the ignition off or the key at ACC | from recordings |
+| Starting | 244 byte 1, upper half = 2 (60 20) | for half a second as the key is turned to start, between 1 and 3 | from recordings |
 | Range left | 2B7 | (byte 4 << 2 \| byte 5 >> 6) km, as the cluster shows | confirmed |
 | Pack voltage | 243 | ((byte 4 & 0x3F) << 8 \| byte 5) x 0.05 V | confirmed |
 | Power drawn by the drive | 248 | (byte 0 << 4 \| byte 1 >> 4), about 33 W a step (the A/C is not in it) | candidate |
 | Power taken back (regen) | 243 | (byte 3 << 2 \| byte 4 >> 6), about 115 W a step | candidate |
 | Motor torque | 113 bytes 2-3 | big-endian minus 32768; + driving, - taking back | candidate |
 | Energy use, trip A / B | 246 byte 3 / byte 7 | Wh/km, as the cluster | confirmed |
-| Battery temperature | 243 byte 1 | minus 40, °C | candidate |
-| Motor or coolant temperature | 2D4 byte 6 | rises driving, falls standing; unit unknown | candidate |
+| Battery coolant temperature | 243 byte 1 | minus 40, °C: 52 -> 40 in two minutes once the A/C compressor ran for the battery at the start of a charge (too quick for the cells); 0x64 while the pump is stopped between the charge being cut and the gun's lock released | candidate |
 | 12 V battery | 2D0 byte 0 | / 10 = volts | candidate |
+| 12 V battery, other modules' readings | 4FA byte 6, 48C byte 4, 2B5 byte 1, 451 byte 0, 477 byte 7, 486 byte 2, 492 byte 2, 2D4 byte 7; 2C0 byte 1 and 2C4 byte 3 read 0.45 V lower | / 10 = volts | from recordings |
 
 Charge: five cluster readings fit `percent = 0.0010977 x² + 0.578379 x - 1.815005` for x (245 byte 5) from 45 to
 111 (all five give the cluster's figure: 45→26, 51→31, 60→37, 85→55, 111→76). A sixth, 140→97, lies below that
@@ -85,11 +100,18 @@ the figures has not been measured, so the app only keeps the record (`TyreWatch.
 
 | Signal | Where | Values | Status |
 |---|---|---|---|
-| A/C compressor running | 244 byte 2 bit 7 | 1 running | candidate |
-| A/C compressor power | 248 | (byte 4 << 4 \| byte 5 >> 4), roughly 5 W a step | candidate |
+| A/C compressor running | 244 byte 2 bit 7 | 1 running: also with the cabin climate off while it cools the battery on a charge (on 15:54:59, off 16:05:27 on 20 Dec 2026, as the owner heard it stop); 248 byte 7 went 00 -> 02 and back with it | candidate |
+| A/C compressor power? | 248 | (byte 4 << 4 \| byte 5 >> 4), roughly 5 W a step; but on a charge it rose to 180 as the compressor started and stayed 180 after it stopped: perhaps the power allowed, not drawn | in doubt |
 | Cabin temperature | 2CB byte 0 | / 2 - 40 °C | candidate |
 | Evaporator temperature | 2CB byte 4 | / 2 - 40 °C (about 8.5 °C with the compressor running) | candidate |
 | Outside temperature | 4FC byte 5 | minus 40, °C | confirmed |
+| Outside temperature, half degrees | 2B5 byte 0 (the same in 2BF byte 0) | / 2 - 40 °C | from recordings |
+| Outside temperature, the raw sensor | 3B4 | x = (byte 5 << 5 \| byte 6 >> 3); °C = 63.05 - 0.0515 x (seen between 29 and 38 °C only) | from recordings |
+| Cabin temperature, second copy | 4FA byte 7 | / 2 - 40 °C | from recordings |
+| Climate on | 2D4 byte 3 | 08 on, 04 off | from recordings |
+| Air-direction flap | 531 byte 3 (asked for), byte 4 (where it is) | asked for: 0 face, 50 face and feet, 100 feet, 150 feet and screen, 200 screen | from recordings (one file with presses) |
+| Climate unit's cooling demand | 531 byte 0 | higher = less cooling wanted; 14.07 x set temperature - 4.86 x cabin - 1.12 x (2E2 byte 4 / 2 - 40) + 36.5 | from recordings |
+| A temperature on the A/C's side | 2D4 byte 6 | not identified: 66-68 standing with the A/C off, down to 53 within three minutes of the A/C starting. It was listed here as "motor or coolant temperature" until 19 Dec 2026; it follows the A/C, not the drive | from recordings |
 | Car's clock | 3C0 | hours, minutes, seconds, day, month | confirmed |
 
 The climate panel's own state (temperature setting, fan step, air direction, AC, auto, recirculation, demisters) is

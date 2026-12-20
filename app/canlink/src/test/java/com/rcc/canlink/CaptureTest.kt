@@ -199,7 +199,62 @@ class CaptureTest {
         car.can(0x243, b(0, 76, 0, 0x17, 0x59, 0xF0, 0, 0)); assertEquals(93, car.regenRaw); assertEquals(332.0f, car.packVolts!!, 0.01f)
         car.can(0x2D0, b(134, 0, 0, 0x80)); assertEquals(true, car.lampsByAuto)       // (taken for the headlamps until 0.25.0)
         car.can(0x2E2, b(0x86)); assertEquals(true, car.headlamps)
-        car.can(0x244, b(0x40, 0, 0x80, 0, 0, 0)); assertEquals(true, car.driveEngaged); assertEquals(true, car.acRunning)
+        car.can(0x269, b(0, 0, 0, 0, 0x0C)); assertEquals('R', car.gearEngaged)
+        car.can(0x269, b(0, 0, 0, 0, 0x04)); assertEquals('D', car.gearEngaged)
+        car.can(0x269, b(0, 0, 0, 0, 0x00)); assertEquals('N', car.gearEngaged)
+        car.can(0x244, b(0x40, 0x30, 0x80, 0, 0, 0)); assertEquals(true, car.driveEngaged); assertEquals(true, car.acRunning)
+    }
+
+    @Test fun theChargesEndByTheClockToFiveMinutes() {
+        val utc = java.util.TimeZone.getTimeZone("UTC")
+        val noon = 12 * 3600_000L + 10 * 60_000L                 // 12:10 on the first day
+        assertEquals("13:25", EnergyGauge.endClock(noon, 75, utc, true))                  // 1:15 left
+        assertEquals("14:50", EnergyGauge.endClock(noon + 3 * 60_000L, 157, utc, true))   // 12:13 + 2:37 = 14:50
+        assertEquals("00:05", EnergyGauge.endClock(noon, 713, utc, true))                 // past midnight: 12:10 + 11:53 = 00:03 -> 00:05
+        // with the stereo's clock set to 12 hours
+        assertEquals("1:25 PM", EnergyGauge.endClock(noon, 75, utc, false))
+        assertEquals("12:05 AM", EnergyGauge.endClock(noon, 713, utc, false))
+    }
+
+    /** Charging, as read on 20 Dec 2026 (an AC charger, the key at ACC), with the cluster and the car's phone app beside it. */
+    @Test fun chargingGunTimeLeftAndTheReadingThatIsNotValid() {
+        val car = Car()
+        fun b(vararg v: Int) = ByteArray(v.size) { v[it].toByte() }
+        Car.PLUG_MS = 0L
+        // driving, and taking power back (40 40, as recorded on the drive of 12:54): no gun
+        car.can(0x106, b(0x0C, 0x80, 0, 0)); car.can(0x244, b(0x40, 0x30, 0, 0, 0, 0)); assertEquals(false, car.gunIn); assertEquals(true, car.driveEngaged)
+        car.can(0x244, b(0x40, 0x40, 0, 0, 0, 0)); assertEquals(false, car.gunIn); assertEquals(false, car.driveEngaged); assertEquals(true, car.takingBack)
+        // the gun's own bytes while the car is ready (not seen, a ready car cannot have it in): no gun either
+        car.can(0x244, b(0x20, 0x50, 0, 0, 0, 0)); assertEquals(false, car.gunIn)
+        // switched off: "taking power back" with the car not ready is no gun
+        car.can(0x106, b(0, 0, 0, 0)); car.can(0x244, b(0x40, 0x40, 0, 0, 0, 0)); assertEquals(false, car.gunIn)
+        car.can(0x244, b(0x60, 0x00, 0, 0, 0, 0)); assertEquals(false, car.gunIn); assertEquals(false, car.takingBack)
+        // the gun put in with the car not ready
+        car.can(0x244, b(0x20, 0x50, 0, 0, 0, 0)); assertEquals(true, car.gunIn); assertEquals(false, car.driveEngaged)
+        // the key pushed to start with the gun in: 111 byte 0 drops its bit for 3 s (20 Dec 2026, 15:50:47 and 15:51:29)
+        car.can(0x111, b(0x20, 0, 0xB8, 0xC0, 0x12, 0xB4, 0x60, 0x20)); assertEquals(0L, car.startRefusedAt)
+        car.can(0x111, b(0x00, 0, 0xB8, 0xC0, 0x12, 0xB4, 0x60, 0x20)); assertTrue("a start refused", car.startRefusedAt != 0L)
+        assertEquals("Unplug the charger", Cluster.warnings(car).first())
+        car.can(0x111, b(0x20, 0, 0xB8, 0xC0, 0x12, 0xB4, 0x60, 0x20))
+        car.can(0x245, b(0, 0x10, 0x78, 0x02, 0, 0x62, 0, 0))
+        assertEquals(true, car.charging); assertEquals(150, car.chargeLeftMin); assertEquals(0x62, car.chargeRaw)
+        // it flickers a quarter hour up and back for minutes: the time between the two is shown
+        car.can(0x245, b(0, 0x10, 0xB4, 0x02, 0, 0x62, 0, 0)); assertEquals(157, car.chargeLeftMin)
+        car.can(0x245, b(0, 0x10, 0x78, 0x02, 0, 0x62, 0, 0)); assertEquals(157, car.chargeLeftMin)
+        car.can(0x245, b(0, 0x10, 0x3C, 0x02, 0, 0x63, 0, 0)); assertEquals(142, car.chargeLeftMin)
+        // the limit lowered in the app: ten seconds of the idle pattern, then 45 minutes less
+        car.can(0x245, b(0, 0x04, 0x02, 0x02, 0, 0x63, 0, 0)); assertEquals(null, car.chargeLeftMin)
+        car.can(0x245, b(0, 0x08, 0x3C, 0x02, 0, 0x63, 0, 0)); assertEquals(75, car.chargeLeftMin)
+        // the charge stopped at the charger
+        car.can(0x245, b(0, 0x04, 0x02, 0x00, 0x20, 0x63, 0, 0)); assertEquals(false, car.charging); assertEquals(null, car.chargeLeftMin)
+        // the gun pulled, the key at ACC: byte 0 bit 6 comes on without the car being ready, and the charge reads FF
+        car.can(0x244, b(0x60, 0x00, 0, 0, 0, 0)); assertEquals(false, car.gunIn); assertEquals(false, car.driveEngaged)
+        car.can(0x245, b(0, 0x04, 0x02, 0x00, 0x20, 0xFF, 0, 0)); assertEquals(0x63, car.chargeRaw)
+        // four hours at the start
+        car.can(0x245, b(0, 0x20, 0x00, 0x02, 0, 0x4A, 0, 0)); assertEquals(240, car.chargeLeftMin)
+        // the afternoon's charge read 82 in the state byte, not 02: charging all the same
+        car.can(0x245, b(0, 0x08, 0x78, 0x82, 0, 0x68, 0, 0)); assertEquals(true, car.charging); assertEquals(90, car.chargeLeftMin)
+        car.can(0x245, b(0, 0x04, 0x02, 0x80, 0x20, 0x68, 0, 0)); assertEquals(false, car.charging)
     }
 
     /** The cluster readings so far: 55 % at 85, 76 % at 111, 37 % at 60, 31 % at 51, 26 % at 45 (the last three on 18 Dec 2026). */

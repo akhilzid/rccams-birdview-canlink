@@ -15,7 +15,7 @@ the car's own edges are drawn into them where the app looks for them (--pairs, t
 with a mirror folded the car's door stands at a fixed place in its camera's picture, and the app tells the fold by the
 step in brightness across that edge). They are drawn as a faint shade along the edge, not as the car really looks.
 
-usage: synth_board.py out.mp4 [calibration.json] [--plan=drive|straight] [--folded=calibration_folded.json:from_s:to_s] [--pairs=fold_pairs.json]
+usage: synth_board.py out.mp4 [calibration.json] [--plan=drive|straight|stand|arc] [--folded=calibration_folded.json:from_s:to_s] [--pairs=fold_pairs.json]
 writes out.mp4 (1920x1080, the four pictures as the cameras' 2x2 tile, 25 a second) and out.csv (time s, x mm, z mm,
 heading rad, the rear wheels' turns a minute with - for backwards, steering wheel degrees to the right, mirrors
 folded 0/1): the values to tell the app beside the video
@@ -71,6 +71,10 @@ PLANS = {
     'drive': [(2.0, 0, 0), (6.0, 55, 0), (4.0, 55, 0), (2.0, 55, -260), (5.0, 55, -260), (2.0, 55, 0), (6.0, 0, 0), (1.5, 0, 0),
               (4.0, -37, 0), (2.0, -37, 200), (4.0, -37, 200), (4.0, 0, 200), (1.5, 0, 200)],
     'straight': [(2.0, 0, 0), (4.0, 28, 0), (18.0, 28, 0), (4.0, 0, 0), (1.0, 0, 0)],
+    # standing for a while (to fold the mirrors with nothing remembered beside the car), then slowly on
+    'stand': [(8.0, 0, 0), (4.0, 28, 0), (8.0, 28, 0), (4.0, 0, 0), (1.0, 0, 0)],
+    # forwards and back on one arc, the steering wheel turned to the left all through (to try which way the car rolls)
+    'arc': [(2.0, 0, -200), (2.0, 28, -200), (4.0, 28, -200), (2.0, 0, -200), (1.5, 0, -200), (2.0, -28, -200), (3.0, -28, -200), (2.0, 0, -200), (1.0, 0, -200)],
 }
 
 

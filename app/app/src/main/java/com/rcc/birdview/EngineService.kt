@@ -34,6 +34,8 @@ import java.io.File
  */
 class EngineService : Service() {
     companion object {
+        /** The cameras are left alone this long after the stereo's word on the ignition has come back on (see accOff). */
+        const val ACC_SETTLE_MS = 4000L
         @Volatile var visible = false              // a screen of ours is showing (the main one, or the settings)
         @Volatile var mainVisible = false          // the main screen itself
         private val screens = java.util.concurrent.atomic.AtomicInteger()
@@ -73,6 +75,7 @@ class EngineService : Service() {
     private var lastRevAt = 0L
     private var invisibleSince = 0L
     private var suspended = false
+    private var accHeld = false                    // the cameras are left alone for the stereo's word that the ignition is off
     private var heatFile: java.io.File? = null; private var heatLooked = false
     private var foregroundHot = false
     private var heatTicks = 0; private var hotReads = 0; private var coolReads = 0; private var heatSaid = 0L
@@ -101,6 +104,28 @@ class EngineService : Service() {
         else if (hot && coolReads >= 3) { hot = false; L.i("heat: cooled to %.0f °C: the bird view is back at work".format(c)) }
     }
     private var ignitionOff = false                // by the stereo's own notice
+    // The stereo's own word on the ignition, its property fly.sys.acc_state ("on" with the ignition on; taken as off
+    // only when it says "off"; not there on other units). With it off the cameras are not opened: the stereo ends
+    // this app at ignition-off and starts it again seconds before it goes to sleep, without its going-to-sleep
+    // notice, and the new start opened the camera and left it running through the sleep (20 Dec 2026, see
+    // Engine.stallCheck). Looked up once a second; every change goes to the log.
+    private var accWord: String? = null; private var accAt = 0L; private var accOnAt = 0L
+    private fun accOff(now: Long): Boolean {
+        if (accWord == null || now - accAt >= 1000) {
+            accAt = now
+            val v = try { Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, "fly.sys.acc_state") as? String ?: "" } catch (_: Throwable) { "" }
+            if (v != accWord) {
+                if (accWord != null || v.isNotEmpty()) L.i("the stereo's word on the ignition (fly.sys.acc_state): \"$v\"" + (if (accWord.isNullOrEmpty()) "" else ", was \"$accWord\""))
+                if (accWord == "off" && v != "off") accOnAt = now
+                accWord = v
+            }
+        }
+        // Back on after off: not taken at once. At the wake of 20 Dec 2026 the word went on, off after a second and
+        // on again five seconds later, and three seconds after that the stereo started this app anew, as it does at
+        // every wake: the camera was opened three times in 17 s. Held for ACC_SETTLE_MS, this start opens nothing
+        // more and the new one opens them once.
+        return accWord == "off" || (accOnAt != 0L && now - accOnAt < ACC_SETTLE_MS)
+    }
     private var lastIgnition = true
     private var lastDoors = -1
     private var quiet = 0
@@ -182,6 +207,9 @@ class EngineService : Service() {
             i.getStringExtra("park")?.let { val v = it.toIntOrNull(16) ?: 0; Engine.signals.parkRear = v; Engine.signals.parkOn = v != 0; Engine.signals.parkAt = Long.MAX_VALUE / 2
                 if (Engine.signals.flags < 0) Engine.signals.flags = 1 }
             if (i.hasExtra("ignition")) ignitionOff = i.getIntExtra("ignition", 1) == 0
+            // the 3D car's lamps as if CAN Link had told them: --es lamps park,head,high,drl,brake (--es lamps off: as told again)
+            i.getStringExtra("lamps")?.let { w -> val p = w.split(',').map { it.trim() }
+                Engine.signals.lampsPretended = if ("off" in p) null else CarSignals.Lamps("park" in p || "head" in p, "head" in p, "high" in p, "drl" in p, "brake" in p) }
             // the fold motors' wires: 1 = left input on (folding), 2 = right input on (unfolding), 0 = both off
             if (i.hasExtra("wire")) { val v = i.getIntExtra("wire", 0); Engine.renderer.wires?.let { w -> android.os.Handler(android.os.Looper.getMainLooper()).post { w.changed(v and 1 != 0, v and 2 != 0) } } }
             // how near the car the ground memory paints (mm), for trying it on the car: --ei reach 600; 0 = back to the default
@@ -257,6 +285,20 @@ class EngineService : Service() {
         try { sendBroadcast(Intent("com.rcc.birdview.MIRRORS").putExtra("folded", folded).putExtra("by", if (wire != 0 && (wire > 0) == folded) "wires" else "picture")) } catch (_: Exception) {}
     }
 
+    /**
+     * The charging lid for CAN Link (its warning when the car is made ready with the lid open and the gun out), as a
+     * broadcast at every change and every 5 s, while the left mirror camera has looked at it within the last 3 s.
+     */
+    private var lidTold: Boolean? = null; private var lidToldAt = 0L
+    private fun tellLid(now: Long) {
+        val r = Engine.renderer
+        val open = r.lidOpen
+        if (open == null || now - r.lidAt > 3000) { lidTold = null; return }
+        if (open == lidTold && now - lidToldAt < 5000) return
+        lidTold = open; lidToldAt = now
+        try { sendBroadcast(Intent("com.rcc.birdview.LID").putExtra("open", open)) } catch (_: Exception) {}
+    }
+
     private fun decide() {
         if (!Engine.ready) return
         val s = Engine.signals
@@ -305,9 +347,13 @@ class EngineService : Service() {
         if (down != standDown) { standDown = down; if (down && Engine.running) L.i("heat: standing down now (the processor at %.0f °C)".format(cpuC)) else if (!down && hot) L.i("heat: reverse engaged, at work for it though the processor is at %.0f °C".format(cpuC)) }
         if (down && now - heatSaid > 60_000) { heatSaid = now; L.i("resting for the heat: the processor at %.0f °C".format(cpuC)) }
         var want = (visible || always || (auto && sinceRev < Reverse.LINGER_MS)) && !suspended && !down
-        if (!want && Engine.waiting && Handover.busyFor(this) > 0) want = true        // a start that is still waiting for the stock app
+        // the ignition is off by the stereo's own word: it is about to sleep (never while reversing, or just after)
+        val accOff = accOff(now) && !rev && sinceRev >= Reverse.LINGER_MS
+        if (accOff != accHeld) { accHeld = accOff; L.i(if (accOff) "the ignition is off by the stereo's word: the cameras are left alone until it is on" else "the ignition is on again by the stereo's word") }
+        if (accOff) want = false
+        if (!want && !accOff && Engine.waiting && Handover.busyFor(this) > 0) want = true        // a start that is still waiting for the stock app
         if (want && !Engine.running) Engine.start(if (visible) "our screen is showing" else if (always) "always on" else "reversing")
-        else if (!want && Engine.running) Engine.stop("nothing needs them", giveBack = true)
+        else if (!want && Engine.running) { if (accOff) Engine.stop("the ignition is off", giveBack = !always) else Engine.stop("nothing needs them", giveBack = true) }
 
         // While the cameras are open this is a "foreground service", with its notice in the status bar. Without that,
         // Android moves the process to two of the stereo's processor cores as soon as neither our screen nor our
@@ -334,10 +380,12 @@ class EngineService : Service() {
             sc.indicator = s.vIndicator
             val fl = s.vFlags
             sc.lights = fl >= 0 && (fl and 1) != 0 && (fl and 2) != 0; sc.reverse = fl >= 0 && (fl and 4) != 0       // only with the ignition on
+            sc.lamps = s.lamps                                // each lamp by itself, when CAN Link tells them
             val st = s.vSteering
             sc.wheelDeg = if (st.isNaN()) 0f else Engine.pack?.let { p -> Math.toDegrees(Math.atan(p.wheelbase * p.curve(st))).toFloat() } ?: 0f
         }
         tellMirrors(now)
+        tellLid(now)
         // a turned front tyre shows beside the car: its area is left out while the steering is turned that way
         Engine.pack?.let { p -> if (p.tyreOn > 0) { val sr = s.steeringRaw; Engine.renderer.tyre = if (sr.isNaN()) noTyre else if (sr < -p.tyreOn) tyreLeft else if (sr > p.tyreOn) tyreRight else noTyre } }
 
