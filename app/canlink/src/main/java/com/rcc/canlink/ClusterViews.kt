@@ -299,6 +299,7 @@ class CarClusterView(ctx: Context, private val u: Float, private val header: Boo
             if (lamps.indicating) postInvalidateDelayed(CarLamps.FLASH_MS / 2 - phase % (CarLamps.FLASH_MS / 2) + 1)
             CarLampsDraw.under(cv, lamps, left, top, s, if (header) 84f * u else 0f)
             CarPicture.glows(cv, doors, bmp.width, bmp.height, left, top, s)
+            if (folded) CarPicture.mirrorGlows(cv, doors, bmp.width, left, top, s)
             cv.drawBitmap(bmp, null, RectF(left, top, left + cw, top + ch), bmpPaint)
             CarLampsDraw.over(cv, lamps, flashOn, doors, left, top, s, folded)
             // the charging gun, while it is in; its light breathes while the car charges

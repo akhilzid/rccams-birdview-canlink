@@ -83,6 +83,22 @@ object CarPicture {
         }
     }
 
+    /**
+     * The same warm light under each folded mirror (the owner, 20 Dec 2026: "need amber like background under mirror too
+     * to notice it while folded"), a smaller one, centred a little outside the folded mirror (the picture's 467 x 696
+     * points: the folded mirror's foot at 102 from the middle, 300 from the top). A mirror on an open front door is left
+     * to that door's own light.
+     */
+    @Synchronized fun mirrorGlows(cv: Canvas, doors: Int, w: Int, left: Float, top: Float, s: Float, color: Int = 0xFFFF9A1F.toInt()) {
+        val k = w / 467f
+        for ((bit, side) in arrayOf(0x80 to -1, 0x40 to 1)) {
+            if (doors and bit != 0) continue
+            val x = left + (w / 2f + side * 128f * k) * s; val y = top + 304f * k * s; val rr = 78f * k * s
+            glowPaint.shader = android.graphics.RadialGradient(x, y, rr, intArrayOf((color and 0x00FFFFFF) or 0xC0000000.toInt(), (color and 0x00FFFFFF) or 0x58000000, color and 0x00FFFFFF), floatArrayOf(0f, 0.5f, 1f), android.graphics.Shader.TileMode.CLAMP)
+            cv.drawCircle(x, y, rr, glowPaint)
+        }
+    }
+
     /** Whether the mirrors can be shown folded (the second set of pictures is there). */
     @Synchronized fun canFold(ctx: Context) = load(ctx) && shutFolded != null
 
@@ -125,6 +141,7 @@ class CarDoorsView(ctx: Context) : View(ctx) {
         val w = bmp.width * s; val h = bmp.height * s
         val left = (width - w) / 2; val top = (height - h) / 2
         CarPicture.glows(cv, doors, bmp.width, bmp.height, left, top, s)
+        if (folded) CarPicture.mirrorGlows(cv, doors, bmp.width, left, top, s)
         cv.drawBitmap(bmp, null, RectF(left, top, left + w, top + h), paint)
     }
 }

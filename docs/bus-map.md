@@ -23,6 +23,8 @@ signals already known (19 Dec 2026), fits all of them, and has not been tried on
 | High beam | 2D2 byte 5 bit 4 (the stalk: pushed, or pulled for a flash); 3B2 byte 4 bit 1 (the lamp, about 0.25 s later) | 1 on | confirmed |
 | Rear demister | 2D2 byte 1 bit 1 | 1 on | candidate |
 | Daytime running lamps lit | 3B2 byte 4 bit 4 | 1 lit | confirmed |
+| Front wiper by the stalk | 3B2 byte 6 bits 0-1, with 3B2 byte 1 bit 4 | byte 6: 2 low, 1 high, 0 not running by the stalk; byte 1 bit 4: 1 while low or high is set. Pushing the stalk down (a single wipe, or wiping while held) reads as low for as long as it is held. The AUTO position reads 0; a wipe the car makes by itself in AUTO showed once as a second of low, once not at all | likely (one labelled run low-high-low-AUTO and six pushes, each matched) |
+| Cruise control | 247 | byte 3 bit 1: 1 while cruise is switched on (the cluster shows it); byte 0: 0x04 while + (up) is pressed, 0x08 while - (down) is pressed, about 0.1-0.2 s a press; byte 5: 00 off, 01 on and waiting, 06 for about half a second after a press it refused ("cruise not possible", standing). Engaged, and the stop/cancel button, not seen yet: the stop button showed nothing with cruise on but not engaged. The message is rare on the line (it comes at its changes) | likely (labelled: on, up twice, down three times, off) |
 | Doors | 3B2 bytes 0-1 | byte 0: 0x10 front left, 0x80 front right; byte 1: 0x08 rear left, 0x01 rear right, 0x80 boot; 1 = open | confirmed |
 | Gear selector | 286 byte 4 | 8 R, 1 N, 2 D, 7 S | confirmed |
 | Gear really engaged | 269 byte 4 | 00 none (N), 04 D, 0C R; agreed with the selector but for 13 s of two hours, at the changes; S not seen | from recordings |
@@ -74,6 +76,7 @@ while the parking lamps or headlamps are on.
 | Range left | 2B7 | (byte 4 << 2 \| byte 5 >> 6) km, as the cluster shows | confirmed |
 | Pack voltage | 243 | ((byte 4 & 0x3F) << 8 \| byte 5) x 0.05 V | confirmed |
 | Power drawn by the drive | 248 | (byte 0 << 4 \| byte 1 >> 4), about 33 W a step (the A/C is not in it) | candidate |
+| 12 V-side load | 248 | (byte 2 << 4 \| byte 3 >> 4): 0 at rest with the car not ready; rises while the front wiper runs (up to about 25-60 at a sweep), the front washer pumps (to about 24), and a little (to about 8) with the rear wiper and washer | candidate |
 | Power taken back (regen) | 243 | (byte 3 << 2 \| byte 4 >> 6), about 115 W a step | candidate |
 | Motor torque | 113 bytes 2-3 | big-endian minus 32768; + driving, - taking back | candidate |
 | Energy use, trip A / B | 246 byte 3 / byte 7 | Wh/km, as the cluster | confirmed |
@@ -143,5 +146,7 @@ answer to the panel's own message 23B, which changes about 50 ms before it.
 
 ## Not found
 
-No tyre pressures (the car has no TPMS). Power windows, wipers, horn and the cabin lamp were not found in
-the recordings so far.
+No tyre pressures (the car has no TPMS). Power windows, horn and the cabin lamp were not found in the recordings
+so far. Of the wipers only the front wiper's stalk is on this bus (above): the AUTO position, the front washer, the
+rear wiper and the rear washer showed no bit of their own in labelled tries (20 Dec 2026), only as the 12 V-side
+load.

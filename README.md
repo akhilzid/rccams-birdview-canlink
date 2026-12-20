@@ -13,6 +13,8 @@ Two Android apps for a car fitted with an aftermarket Android stereo (Flyaudio/A
   stereo's home screen: charge and range, power and regen, pedal and brake, the four wheels' speeds, doors, the car's
   lamps and indicators on its picture, climate, trip, now playing, Android Auto inside the home screen, a notice for phone calls, and pop-ups for doors and climate
   over other apps.
+- **Parking sensors without the stock head unit:** on the car this was built on, the rear parking sensors work
+  completely, distances on the screen and the beep, with the car's stock head unit removed.
 
 **This is not a safety device.** Look around you, use the mirrors, and do not rely on either app while driving.
 
