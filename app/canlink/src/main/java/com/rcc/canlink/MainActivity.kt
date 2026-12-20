@@ -122,6 +122,7 @@ class MainActivity : Activity() {
         pref(a, "Door alert", "door_alert", true, "The car with its open doors, over other apps (not over the bird view)")
         pref(a, "Climate display", "climate", true, "A row at the bottom for a few seconds when the climate changes")
         pref(a, "Climate row with a bar", "climate_bar", true, "A see-through bar behind the climate row; off: the icons alone")
+        pref(a, "Button light at a touch", KeyLight.PREF_TOUCH, true, "While the stereo's button light is off (it follows the car's lamps), a press on any of its buttons lights them for ten seconds")
         a.addView(txt(18f, Color.WHITE, true).apply { text = "Pop-ups' see-through"; setPadding(0, (12 * u).toInt(), 0, 0) })
         val alphaNote = txt(14f, Cluster.DIM)
         a.addView(alphaNote)

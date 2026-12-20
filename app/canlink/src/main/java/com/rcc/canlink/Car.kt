@@ -193,6 +193,9 @@ class Car {
     var snifferVersion: Int? = null        // 1: the first added program; 2: the second (notes every message, motion message, wanted list)
     var listCount = 0; var listSum = 0     // the second's wanted list as the adapter holds it: how many numbers, and their sum
     var tableFull = 0                      // messages the second had no room to note (never seen above 0)
+    var d2Count = 0; var d2Result = 0      // version 3: messages put on the car's bus, and the word on the last (ClimateRequest.result)
+    /** The climate's status 23B as last seen (its bytes are the setting the panel asks for, ClimateRequest). */
+    @Volatile var climateStatus: ByteArray? = null
     var motionSeen = 0L; private set       // motion messages of the second
     var motionMissed = 0L; private set     // gaps in their running count
     private var motionCount = -1
@@ -211,6 +214,8 @@ class Car {
             type == 0xF0 && d.size == 17 && u(d, 0) == 0x02 -> sniffed(d)
             type == 0xF0 && d.size == 17 && u(d, 0) == 0x03 -> {
                 snifferVersion = u(d, 4); listCount = u(d, 7); listSum = (u(d, 8) shl 8) or u(d, 9); tableFull = (u(d, 10) shl 8) or u(d, 11)
+                // version 3: how many messages it has put on the bus, and what became of the last asked for
+                if (u(d, 4) >= 3) { val n = u(d, 14); val r = u(d, 15); if (n != d2Count || r != d2Result) { d2Count = n; d2Result = r; onChange?.invoke("d2") } }
                 set("snifferMode", snifferMode, u(d, 1)) { snifferMode = it }
                 onAnswer?.invoke()
             }
@@ -272,6 +277,7 @@ class Car {
     /** One raw CAN message of the car. */
     fun can(id: Int, d: ByteArray) {
         when (id) {
+            0x23B -> if (d.size >= 4) climateStatus = d.copyOf()
             0x2D2 -> if (d.size >= 7) {
                 set("lights", lights, u(d, 1) and 0x01 != 0) { lights = it }
                 set("rearDemist", rearDemist, u(d, 1) and 0x02 != 0) { rearDemist = it }
@@ -444,7 +450,8 @@ class Car {
             0x113, 0x248, 0x2CB, 0x2D4, 0x295, 0x3C0, 0x2DA, 0x176,
             0x2B7,                                            // the range left (18 Dec 2026)
             0x2E2,                                            // the low beam (19 Dec 2026)
-            0x269)                                            // the gear really engaged (19 Dec 2026)
+            0x269,                                            // the gear really engaged (19 Dec 2026)
+            0x23B)                                            // the climate's status, for asking it for a setting (20 Dec 2026)
             // (111, for "a start refused with the gun in", is not on the list: it carries the motor's torque and changes
             // all the time on a drive. That notice needs "Record the line" on, which brings every message.)
     }

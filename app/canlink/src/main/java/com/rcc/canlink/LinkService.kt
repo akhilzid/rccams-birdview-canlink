@@ -65,6 +65,12 @@ class LinkService : Service() {
         @Volatile var aaSessionRatio = 1f
         /** A call is on for which Android Auto's full screen was refused: the home shows Android Auto for it. */
         const val MIRRORS = "com.rcc.birdview.MIRRORS"
+        /** With the car not ready: asks into a silent bus before the adapter is left alone, the time between them, and how long messages must flow for the bus to count as awake. */
+        const val QUIET_ASKS = 2
+        const val QUIET_GAP_MS = 10_000L
+        const val RAW_RUN_MS = 30_000L
+        /** The adapter's own messages whose change while it is left alone tells the car is waking (doors, climate, lamps, ignition). */
+        val WAKE_OWN = setOf(0x12, 0x31, 0x41, 0x61)
         const val LID = "com.rcc.birdview.LID"
         const val MIRRORS_STALE_MS = 20_000L
         @Volatile var callView = false
@@ -114,7 +120,19 @@ class LinkService : Service() {
     private var listsGiven = 0                     // since the last minute's line
     private var rawAtLastLine = 0L; private var lineAt = 0L
     private var lastOnSentAt = 0L
+    var keyLight: KeyLight? = null
     private var fresh = true                       // the line was just opened: ask the sniffer for everything once
+    // The car asleep (20 Dec 2026: the key left in with the car off, the stereo on): the adapter goes quiet, and every
+    // command to it woke it, and it the car: the cluster lit for a second and a relay clicked, over and over, as often as
+    // this app asked again (every 1.5 s of silence). So with the car not ready, at most QUIET_ASKS asks into a silence;
+    // then the adapter is left alone until the car shows it is awake: ready, or messages flowing for RAW_RUN_MS on end
+    // (a wake of our own making lasted 5-10 s; a charge keeps the bus going for good).
+    private var quietAsks = 0
+    private var rawRunFrom = 0L
+    private var quietSaid = false
+    private val ownWhenLeft = HashMap<Int, String>()     // the adapter's own messages as they were when it was left alone
+    private var lastBusAt = 0L                     // the last message from the car's bus itself (not an answer of the adapter's)
+    private fun leftAlone(now: Long) = car.ready != true && quietAsks >= QUIET_ASKS && lastBusAt != 0L && now - lastBusAt > 1500
     private var rawAtLastTick = 0L
     private var rateAt = 0L
     private var replay: String? = null
@@ -138,6 +156,7 @@ class LinkService : Service() {
         try { if (logFile.length() > 2L * 1024 * 1024) logFile.renameTo(File(getExternalFilesDir(null), "log.old.txt")) } catch (_: Exception) {}
         L.file = logFile
         tyres = TyreWatch(File(getExternalFilesDir(null), "tyres.csv"))
+        keyLight = KeyLight(prefs(this)).also { it.start() }
         L.i("CAN Link " + packageManager.getPackageInfo(packageName, 0).versionName + " started")
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(NotificationChannel("link", "CAN Link", NotificationManager.IMPORTANCE_MIN))
@@ -202,6 +221,7 @@ class LinkService : Service() {
         callView = false; showOrHideCall()
         ui.removeCallbacks(tick); cmdThread.quitSafely()
         stopReading(); hideAlert(); ui.removeCallbacks(hideClimate); hideClimate.run()
+        keyLight?.stop(); keyLight = null
         super.onDestroy()
     }
 
@@ -270,11 +290,24 @@ class LinkService : Service() {
     private fun listRight() = car.listCount == Car.WANTED.size && car.listSum == (Car.WANTED.sum() and 0xFFFF)
 
     /** After every answer of the added program (the reader's thread). */
+    /** One climate request (ClimateRequest) onto the car's bus, if nothing speaks against it; everything goes to the log. */
+    private fun askClimate(what: String) {
+        val st = car.climateStatus
+        val why = ClimateRequest.refusal(st, car.climate?.fan, car.ready, car.snifferVersion)
+        if (why != null) { L.i("climate request ($what) not sent: $why"); return }
+        val req = when (what) { "fan_up" -> ClimateRequest.fanUp(st!!); "fan_down" -> ClimateRequest.fanDown(st!!); else -> { L.i("climate request: \"$what\" not known"); return } }
+        if (req == null) { L.i("climate request ($what) not sent: the fan is at its end (${ClimateRequest.fan(st!!)})"); return }
+        val f = FrameReader.build(0xD2, *ClimateRequest.command(req))
+        val ok = replay == null && send(f)
+        L.i("climate request ($what): status ${ClimateRequest.hex(st!!)} -> 1F1 ${ClimateRequest.hex(req)}: " + (if (ok) "given to the adapter" else if (replay != null) "not sent (a replay)" else "the line is not open"))
+    }
+
     private fun onAnswer() {
         val v = car.snifferVersion ?: return
         if (versionSaid != v) { versionSaid = v; L.i("the adapter's added program is version $v") }
         if (adapterTools?.busy == true || !wantRaw()) return
         val now = SystemClock.elapsedRealtime()
+        if (leftAlone(now)) return
         if (v >= 2 && !listRight()) { if (now - listSentAt > 3000) sendList(); return }
         val want = wantedMode()
         if (car.snifferMode != want && now - modeFixAt > 500) { modeFixAt = now; lastOnSentAt = now; send(FrameReader.sniffer(want)) }
@@ -309,6 +342,13 @@ class LinkService : Service() {
         val raw = kind in 2..4
         if (raw) {
             val now = SystemClock.elapsedRealtime()
+            if (kind == 2) {
+                // (the adapter's answer to our own last ask counted as life at first: the list went out once more just
+                // after the adapter was left alone, 20 Dec 2026 18:53:48)
+                if (lastBusAt == 0L || now - lastBusAt > 1500) rawRunFrom = now
+                lastBusAt = now
+                if (now - rawRunFrom > RAW_RUN_MS && quietAsks != 0) { quietAsks = 0; if (quietSaid) { quietSaid = false; L.i("the car's bus is awake again: asking the adapter as before") } }
+            }
             lastRawAt = now
             // the sign of life goes out from here, the reader's own thread: sent from the screen's thread it stayed away
             // whenever that was held up for a second (twice in a minute on the stereo, 17 Dec 2026)
@@ -316,6 +356,21 @@ class LinkService : Service() {
         }
         car.frame(type, d)
         if (!raw && type != 0xFF) tellOwn(type, d)
+        if (!raw && type in WAKE_OWN) ownSignOfLife(type, d)
+    }
+
+    /**
+     * While the adapter is left alone, its own messages still come every few seconds unasked, and the adapter's own
+     * program fills them from the bus whatever our part is set to: a change to something not all zeros (61 went from
+     * 0000 to a0c8 at the ignition, 20 Dec 2026) is the car waking, and the adapter is asked again.
+     */
+    private fun ownSignOfLife(type: Int, d: ByteArray) {
+        if (!quietSaid) return
+        val h = d.joinToString("") { "%02x".format(it) }
+        val was = ownWhenLeft.put(type, h) ?: return
+        if (was == h || d.all { it.toInt() == 0 }) return
+        quietAsks = 0; quietSaid = false
+        L.i("the adapter's own %02X changed (%s to %s): the car is waking, asking the adapter again".format(type, was, h))
     }
 
     private var companionsAt = 0L; private var companionsSaid = false
@@ -444,6 +499,7 @@ class LinkService : Service() {
         "gunIn" -> if (car.gunIn == true) "in" else "out"
         "takingBack" -> onOff(car.takingBack)
         "startRefused" -> "the key pushed to start with the charging gun in"
+        "d2" -> "%d put on the bus; the last: %s".format(car.d2Count, ClimateRequest.result(car.d2Result))
         else -> ""
     }
     private fun onOff(b: Boolean?) = if (b == true) "on" else "off"
@@ -522,8 +578,15 @@ class LinkService : Service() {
             // number afresh, so that what does not change (selector, handbrake, belts) is known from the start
             // ... and whenever it is found doing something else than wanted (a switch was flipped)
             val want = wantedMode()
-            if (adapterTools?.busy != true && p.open && now - lastOnSentAt > 2000 &&
-                ((want != 0 && (fresh || now - lastRawAt > 1500)) || (car.snifferMode != null && car.snifferMode != want))) { fresh = false; lastOnSentAt = now; send(FrameReader.sniffer(want)) }
+            if (car.ready == true) quietAsks = 0
+            val silent = !fresh && lastRawAt != 0L && now - lastRawAt > 1500
+            val gap = if (silent && quietAsks > 0) QUIET_GAP_MS else 2000L
+            if (adapterTools?.busy != true && p.open && now - lastOnSentAt > gap && !leftAlone(now) &&
+                ((want != 0 && (fresh || now - lastRawAt > 1500)) || (car.snifferMode != null && car.snifferMode != want))) {
+                if (silent && car.ready != true) quietAsks++
+                fresh = false; lastOnSentAt = now; send(FrameReader.sniffer(want))
+            }
+            if (leftAlone(now) && !quietSaid) { quietSaid = true; ownWhenLeft.clear(); L.i("the car's bus is asleep and the car not ready: the adapter is left alone until the car wakes (asking woke the car)") }
         }
     }
 
@@ -541,17 +604,22 @@ class LinkService : Service() {
             L.i("line: ${p.bytesIn} bytes read, $perSecond raw bus messages a second" + (if (given > 1) " (the adapter given its list $given times)" else "") + ", ${reader.good} messages, ${reader.skipped} bytes fitted none" +
                 (if (car.motionSeen > 0) ", ${car.motionSeen} motion messages (${car.motionMissed} gaps in their count)" else "") +
                 (if (p.error != null) ", error ${p.error}" else "") + (if (recordingTo != null) ", recording into $recordingTo" else ""))
+            keyLight?.let { k -> L.i(k.line()) }
         }
     }
     private fun sendClock() {
         if (port?.open != true || replay != null) return
         val cal = Calendar.getInstance()
+        if (leftAlone(SystemClock.elapsedRealtime())) return          // (the clock too would wake the adapter, and the car)
         send(FrameReader.build(0xCB, 0, cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), 0, 0, 0, 0, 0, 0, 0))
     }
 
     private val pretend = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             try {
+                // `--es climate fan_up` (or fan_down): asks the car's climate unit for the present setting with the fan one
+                // step changed (ClimateRequest), through the adapter's added program (version 3). One request per broadcast.
+                i.getStringExtra("climate")?.let { what -> askClimate(what); return }
                 // `--es adapter knock` tries the update route (nothing is written), `--es adapter write` writes the program file
                 i.getStringExtra("adapter")?.let { what -> L.i("adapter update asked for ($what): " + (adapterTools?.start(what == "write") ?: "not in this build")); return }
                 // `--ei call 2` (1 dialling, 2 ringing, 4 answered, 7 ended): as if Android Auto's full screen had been refused for a call
@@ -567,6 +635,7 @@ class LinkService : Service() {
                 if (i.hasExtra("aanight")) { L.i("pretended report of night to the phone"); aaNightSaid = null; tellAaNight(); return }
                 // `--es mirrors folded` (or out): as if the bird view had said so, for ten minutes
                 // `--es lid open` (or shut): as if the bird view had said so, for ten minutes
+                i.getStringExtra("keylight")?.let { if (it == "press") keyLight?.pressed(0x0900); return }
                 i.getStringExtra("lid")?.let { car.lidOpen = it == "open"; lidAt = SystemClock.elapsedRealtime() + 600_000; L.i("pretended charging lid: $it"); return }
                 i.getStringExtra("mirrors")?.let { car.mirrorsFolded = it == "folded"; mirrorsAt = SystemClock.elapsedRealtime() + 600_000; L.i("pretended mirrors: $it"); return }
                 // `--es lamps left,head,brake` (left right hazard park head drl brake reverse; `off`: as the car says): the lamps on the car's picture

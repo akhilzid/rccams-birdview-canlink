@@ -117,6 +117,30 @@ the figures has not been measured, so the app only keeps the record (`TyreWatch.
 The climate panel's own state (temperature setting, fan step, air direction, AC, auto, recirculation, demisters) is
 reported by the Hiworld adapter itself in its own message type 31; see `Car.kt` in CAN Link.
 
+## The climate panel's request (1F1)
+
+At every press of a climate button the car's bus carries 1F1 with the setting asked for (bytes 4-7 zero), about
+50 ms after the climate status 23B has shown the same setting; bytes 0-3 of the two match (1F1 leaves out 23B's
+byte 3 bit 7), 32 times of 36 in the recordings of 17-20 Dec 2026 (the other four in quick runs of presses). The
+adapter's own program sends 1F1 for the stereo's climate keys, so 1F1 is how a setting is asked for.
+
+| Byte | Bits | Meaning |
+|---|---|---|
+| 0 | high nibble | air direction, 1-5 (the adapter's climate message: 06, 05, 03, 0C, 0B) |
+| 0 | low nibble | fan step, 0-7 |
+| 1 | bit 7 | AUTO |
+| 1 | bit 6 | fresh air (0 = recirculation) |
+| 2 | bits 0-5 | temperature (the adapter's climate message byte 6 = this + 0x1F, in half degrees: 0x0B is 21.0 °C) |
+| 2 | bit 6 | front demister |
+| 3 | bit 6 | climate on |
+| 3 | bit 5 | A/C (always set in the recordings: A/C off by itself was not seen) |
+
+In 23B, byte 3 bit 7 is clear for a moment after a press and byte 4 then holds a code for the button (07, 09, 0B,
+0D, 0F, 19, 1B seen; 01 otherwise). The adapter's own 1F1 is not safe to use: it fills in only the pressed key's
+field and leaves the rest zero. A 1F1 sent by the adapter (version 3 of its added program, a correct copy of the
+setting with the fan one step up, 20 Dec 2026) changed nothing: 1F1 is most likely not the request but a unit's
+answer to the panel's own message 23B, which changes about 50 ms before it.
+
 ## Not found
 
 No tyre pressures (the car has no TPMS). Power windows, wipers, horn and the cabin lamp were not found in
